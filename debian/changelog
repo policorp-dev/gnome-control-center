@@ -1,3 +1,9 @@
+gnome-control-center (1:43.6-Policorp-1) stable; urgency=medium
+
+  * first version in Policorp
+
+ -- Edson Juliano Drosdeck <edson@policorp.com.br>  Fri, 29 Nov 2024 10:19:49 -0300
+
 gnome-control-center (1:43.6-2~deb12u1) bookworm; urgency=medium
 
   * Team upload
