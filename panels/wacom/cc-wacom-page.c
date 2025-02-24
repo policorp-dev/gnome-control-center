@@ -35,6 +35,8 @@
 #include <gdk/wayland/gdkwayland.h>
 #endif
 
+#include "cc-list-row.h"
+#include "cc-mask-paintable.h"
 #include "cc-wacom-device.h"
 #include "cc-wacom-button-row.h"
 #include "cc-wacom-page.h"
@@ -42,12 +44,13 @@
 #include "gsd-enums.h"
 #include "calibrator-gui.h"
 #include "gsd-input-helper.h"
+#include "panels/display/cc-display-config-manager-dbus.h"
 
 #include <string.h>
 
 #define MWID(x) (GtkWidget *) gtk_builder_get_object (page->mapping_builder, x)
 
-#define THRESHOLD_MISCLICK	15
+#define THRESHOLD_MISCLICK	50
 #define THRESHOLD_DOUBLECLICK	7
 
 struct _CcWacomPage
@@ -56,24 +59,22 @@ struct _CcWacomPage
 
 	CcWacomPanel   *panel;
 	CcWacomDevice  *stylus;
-	GList          *pads;
+	CcWacomDevice  *pad;
 	CcCalibArea    *area;
 	GSettings      *wacom_settings;
 
 	GtkWidget      *tablet_section;
-	GtkWidget      *tablet_icon;
+	CcMaskPaintable *tablet_paintable;
 	GtkWidget      *tablet_display;
 	GtkWidget      *tablet_calibrate;
 	GtkWidget      *tablet_map_buttons;
-	GtkWidget      *tablet_mode;
-	GtkWidget      *tablet_mode_switch;
-	GtkWidget      *tablet_left_handed;
-	GtkWidget      *tablet_left_handed_switch;
-	GtkWidget      *tablet_aspect_ratio;
-	GtkWidget      *tablet_aspect_ratio_switch;
+	AdwSwitchRow   *tablet_mode_row;
+	AdwActionRow   *tablet_button_location_row;
+	AdwToggleGroup *tablet_button_location_group;
+	AdwSwitchRow   *tablet_aspect_ratio_row;
 	GtkWidget      *display_section;
 
-	GnomeRRScreen  *rr_screen;
+	CcDisplayConfigManager *display_config_manager;
 
 	/* Button mapping */
 	GtkBuilder     *mapping_builder;
@@ -172,45 +173,6 @@ finish_calibration (CcCalibArea *area,
 	gtk_widget_set_sensitive (page->tablet_calibrate, TRUE);
 }
 
-static GdkDevice *
-cc_wacom_page_get_gdk_device (CcWacomPage *page)
-{
-	GsdDevice *gsd_device;
-	GdkDevice *gdk_device = NULL;
-	GdkDisplay *display;
-	GdkSeat *seat;
-	g_autoptr(GList) slaves = NULL;
-	GList *l;
-
-	gsd_device = cc_wacom_device_get_device (page->stylus);
-	g_return_val_if_fail (GSD_IS_DEVICE (gsd_device), NULL);
-
-	display = gtk_widget_get_display (GTK_WIDGET (page));
-	seat = gdk_display_get_default_seat (display);
-	slaves = gdk_seat_get_devices (seat, GDK_SEAT_CAPABILITY_TABLET_STYLUS);
-
-	for (l = slaves; l && !gdk_device; l = l->next) {
-		g_autofree gchar *device_node = NULL;
-
-		if (gdk_device_get_source (l->data) != GDK_SOURCE_PEN)
-			continue;
-
-#ifdef GDK_WINDOWING_X11
-		if (GDK_IS_X11_DISPLAY (display))
-			device_node = xdevice_get_device_node (gdk_x11_device_get_id (l->data));
-#endif
-#ifdef GDK_WINDOWING_WAYLAND
-		if (GDK_IS_WAYLAND_DISPLAY (display))
-			device_node = g_strdup (gdk_wayland_device_get_node_path (l->data));
-#endif
-
-		if (g_strcmp0 (device_node, gsd_device_get_device_file (gsd_device)) == 0)
-			gdk_device = l->data;
-	}
-
-	return gdk_device;
-}
-
 static gboolean
 run_calibration (CcWacomPage *page,
 		 GVariant    *old_calibration,
@@ -220,12 +182,12 @@ run_calibration (CcWacomPage *page,
 	g_assert (page->area == NULL);
 
 	page->area = cc_calib_area_new (NULL,
-                                        monitor,
-                                        cc_wacom_page_get_gdk_device (page),
-                                        finish_calibration,
-                                        page,
-                                        THRESHOLD_MISCLICK,
-                                        THRESHOLD_DOUBLECLICK);
+					monitor,
+					cc_wacom_device_get_device (page->stylus),
+					finish_calibration,
+					page,
+					THRESHOLD_DOUBLECLICK,
+					THRESHOLD_MISCLICK);
 
 	g_object_set_data_full (G_OBJECT (page),
 				"old-calibration",
@@ -267,24 +229,24 @@ calibrate (CcWacomPage *page)
 	gsize ncal;
 	GdkDisplay *display;
 	g_autoptr(GdkMonitor) monitor = NULL;
-	g_autoptr(GnomeRRScreen) rr_screen = NULL;
-	GnomeRROutput *output;
+	g_autoptr (CcDisplayConfig) config = NULL;
+	CcDisplayMonitor *output;
 	g_autoptr(GError) error = NULL;
 	GDBusProxy *input_mapping_proxy;
-	gint x, y;
+	gint x, y, width, height;
 
 	display = gdk_display_get_default ();
-	rr_screen = gnome_rr_screen_new (display, &error);
-	if (error) {
-		g_warning ("Could not connect to display manager: %s", error->message);
+	config = cc_display_config_manager_get_current (page->display_config_manager);
+	if (!config) {
+		g_warning ("Could not find to display config");
 		return;
 	}
 
-	output = cc_wacom_device_get_output (page->stylus, rr_screen);
+	output = cc_wacom_device_get_output (page->stylus, config);
 	input_mapping_proxy = cc_wacom_panel_get_input_mapping_bus_proxy (page->panel);
 
 	if (output) {
-		gnome_rr_output_get_position (output, &x, &y);
+		cc_display_monitor_get_geometry (output, &x, &y, &width, &height);
 		monitor = find_monitor_at_point (display, x, y);
 	} else if (input_mapping_proxy) {
 		GsdDevice *gsd_device;
@@ -377,7 +339,7 @@ setup_button_mapping (CcWacomPage *page)
 	GSettings *settings;
 
 	list_box = MWID ("shortcuts_list");
-	pad = page->pads->data;
+	pad = page->pad;
 	n_buttons = cc_wacom_device_get_num_buttons (pad);
 
 	for (i = 0; i < n_buttons; i++) {
@@ -428,7 +390,7 @@ show_button_mapping_dialog (CcWacomPage *page)
 	g_signal_connect_object (dialog, "response",
 	                         G_CALLBACK (button_mapping_dialog_closed), page, G_CONNECT_SWAPPED);
 
-	gtk_widget_show (dialog);
+	gtk_window_present (GTK_WINDOW (dialog));
 
 	page->button_map = GTK_WINDOW (dialog);
 	g_object_add_weak_pointer (G_OBJECT (dialog), (gpointer *) &page->button_map);
@@ -467,7 +429,7 @@ set_osd_visibility (CcWacomPage *page)
 	proxy = cc_wacom_panel_get_gsd_wacom_bus_proxy (page->panel);
 
 	/* Pick the first device, the OSD may change later between them */
-	gsd_device = cc_wacom_device_get_device (page->pads->data);
+	gsd_device = cc_wacom_device_get_device (page->pad);
 
 	device_path = gsd_device_get_device_file (gsd_device);
 
@@ -486,6 +448,17 @@ set_osd_visibility (CcWacomPage *page)
 			   page);
 }
 
+static gboolean
+has_monitor (CcWacomPage *page)
+{
+	WacomIntegrationFlags integration_flags;
+
+	integration_flags = cc_wacom_device_get_integration_flags (page->stylus);
+
+	return ((integration_flags &
+		 (WACOM_DEVICE_INTEGRATED_DISPLAY | WACOM_DEVICE_INTEGRATED_SYSTEM)) != 0);
+}
+
 static void
 on_map_buttons_activated (CcWacomPage *self)
 {
@@ -493,17 +466,15 @@ on_map_buttons_activated (CcWacomPage *self)
 }
 
 static void
-on_display_selected (GtkWidget   *widget,
-		     GParamSpec  *pspec,
-		     CcWacomPage *page)
+on_display_selected (CcWacomPage *page)
 {
 	GListModel *list;
 	g_autoptr (GObject) obj = NULL;
 	GVariant *variant;
 	gint idx;
 
-	list = adw_combo_row_get_model (ADW_COMBO_ROW (widget));
-	idx = adw_combo_row_get_selected (ADW_COMBO_ROW (widget));
+	list = adw_combo_row_get_model (ADW_COMBO_ROW (page->tablet_display));
+	idx = adw_combo_row_get_selected (ADW_COMBO_ROW (page->tablet_display));
 	obj = g_list_model_get_item (list, idx);
 
 	variant = g_object_get_data (obj, "value-output");
@@ -513,7 +484,23 @@ on_display_selected (GtkWidget   *widget,
 	else
 		g_settings_reset (page->wacom_settings, "output");
 
-	gtk_widget_set_sensitive (page->tablet_calibrate, variant == NULL);
+	gtk_widget_set_sensitive (page->tablet_calibrate, has_monitor (page));
+}
+
+static void
+update_mask_color (CcWacomPage *page)
+{
+	AdwStyleManager *style_manager = adw_style_manager_get_default ();
+	GdkRGBA rgba;
+
+	gtk_widget_get_color (GTK_WIDGET (page), &rgba);
+
+	if (adw_style_manager_get_high_contrast (style_manager))
+		rgba.alpha *= 0.5;
+	else
+		rgba.alpha *= 0.2;
+
+	cc_mask_paintable_set_rgba (page->tablet_paintable, &rgba);
 }
 
 /* Boilerplate code goes below */
@@ -553,14 +540,28 @@ cc_wacom_page_dispose (GObject *object)
 	g_clear_object (&self->cancellable);
 	g_clear_pointer (&self->area, cc_calib_area_free);
 	g_clear_pointer (&self->button_map, gtk_window_destroy);
-	g_list_free_full (self->pads, g_object_unref);
-	g_clear_object (&self->rr_screen);
-	self->pads = NULL;
+	g_clear_object (&self->pad);
+	g_clear_object (&self->display_config_manager);
 
 	self->panel = NULL;
 
 	G_OBJECT_CLASS (cc_wacom_page_parent_class)->dispose (object);
 }
+
+static void
+cc_wacom_page_css_changed (GtkWidget         *widget,
+                           GtkCssStyleChange *change)
+{
+	CcWacomPage *page = CC_WACOM_PAGE (widget);
+
+	GTK_WIDGET_CLASS (cc_wacom_page_parent_class)->css_changed (widget, change);
+
+	update_mask_color (page);
+}
+
+static void
+on_tablet_button_location_changed (CcWacomPage *page,
+				   gchar       *key);
 
 static void
 cc_wacom_page_class_init (CcWacomPageClass *klass)
@@ -572,67 +573,90 @@ cc_wacom_page_class_init (CcWacomPageClass *klass)
 	object_class->set_property = cc_wacom_page_set_property;
 	object_class->dispose = cc_wacom_page_dispose;
 
+	widget_class->css_changed = cc_wacom_page_css_changed;
+
+	g_type_ensure (CC_TYPE_LIST_ROW);
+	g_type_ensure (CC_TYPE_MASK_PAINTABLE);
+
 	gtk_widget_class_set_template_from_resource (widget_class, "/org/gnome/control-center/wacom/cc-wacom-page.ui");
 
 	gtk_widget_class_bind_template_child (widget_class, CcWacomPage, tablet_section);
-	gtk_widget_class_bind_template_child (widget_class, CcWacomPage, tablet_icon);
+	gtk_widget_class_bind_template_child (widget_class, CcWacomPage, tablet_paintable);
 	gtk_widget_class_bind_template_child (widget_class, CcWacomPage, tablet_display);
 	gtk_widget_class_bind_template_child (widget_class, CcWacomPage, tablet_calibrate);
 	gtk_widget_class_bind_template_child (widget_class, CcWacomPage, tablet_map_buttons);
-	gtk_widget_class_bind_template_child (widget_class, CcWacomPage, tablet_mode);
-	gtk_widget_class_bind_template_child (widget_class, CcWacomPage, tablet_mode_switch);
-	gtk_widget_class_bind_template_child (widget_class, CcWacomPage, tablet_left_handed);
-	gtk_widget_class_bind_template_child (widget_class, CcWacomPage, tablet_left_handed_switch);
-	gtk_widget_class_bind_template_child (widget_class, CcWacomPage, tablet_aspect_ratio);
-	gtk_widget_class_bind_template_child (widget_class, CcWacomPage, tablet_aspect_ratio_switch);
+	gtk_widget_class_bind_template_child (widget_class, CcWacomPage, tablet_mode_row);
+	gtk_widget_class_bind_template_child (widget_class, CcWacomPage, tablet_button_location_row);
+	gtk_widget_class_bind_template_child (widget_class, CcWacomPage, tablet_button_location_group);
+	gtk_widget_class_bind_template_child (widget_class, CcWacomPage, tablet_aspect_ratio_row);
 	gtk_widget_class_bind_template_child (widget_class, CcWacomPage, display_section);
 
 	gtk_widget_class_bind_template_callback (widget_class, on_map_buttons_activated);
 	gtk_widget_class_bind_template_callback (widget_class, on_calibrate_activated);
 	gtk_widget_class_bind_template_callback (widget_class, on_display_selected);
+	gtk_widget_class_bind_template_callback (widget_class, on_tablet_button_location_changed);
 }
 
 static void
 update_displays_model (CcWacomPage *page)
 {
 	g_autoptr (GtkStringList) list = NULL;
-	GnomeRROutput **outputs, *cur_output;
-	int i, idx = 0, cur = -1, automatic_item = -1;
+	g_autoptr (CcDisplayConfig) config = NULL;
+	CcDisplayMonitor *cur_output;
+	GList *monitors;
+	GList *l, *k;
+	int idx = 0, cur = -1;
 	g_autoptr (GObject) obj = NULL;
 	GVariant *variant;
+	gboolean need_connector_name = false;
 
-	outputs = gnome_rr_screen_list_outputs (page->rr_screen);
+	config = cc_display_config_manager_get_current (page->display_config_manager);
+	if (!config)
+		return;
+
+	monitors = config ? cc_display_config_get_monitors (config) : NULL;
 	list = gtk_string_list_new (NULL);
-	cur_output = cc_wacom_device_get_output (page->stylus,
-						 page->rr_screen);
+	cur_output = cc_wacom_device_get_output (page->stylus, config);
 
-	for (i = 0; outputs[i] != NULL; i++) {
-		GnomeRROutput *output = outputs[i];
-		GnomeRRCrtc *crtc = gnome_rr_output_get_crtc (output);
-		g_autofree gchar *text = NULL;
-		g_autofree gchar *vendor = NULL;
-		g_autofree gchar *product = NULL;
-		g_autofree gchar *serial = NULL;
-		const gchar *name, *disp_name;
+	for (l = monitors; l; l = l->next) {
+		const char *l_name = cc_display_monitor_get_ui_name (l->data);
+		for (k = monitors; k; k = k->next) {
+			const char *k_name = cc_display_monitor_get_ui_name (k->data);
+			if (k != l && g_strcmp0 (l_name, k_name) == 0) {
+				need_connector_name = true;
+				break;
+			}
+		}
+		if (need_connector_name)
+			break;
+	}
 
-		/* Output is turned on? */
-		if (!crtc || gnome_rr_crtc_get_current_mode (crtc) == NULL)
+	for (l = monitors; l; l = l->next) {
+		CcDisplayMonitor *monitor = CC_DISPLAY_MONITOR (l->data);
+		const char *vendor, *product, *serial;
+		const gchar *disp_name, *connector;
+		g_autofree gchar *name = NULL;
+
+		if (!cc_display_monitor_is_active (monitor))
 			continue;
 
-		if (output == cur_output)
+		if (monitor == cur_output)
 			cur = idx;
 
-		name = gnome_rr_output_get_name (output);
-		disp_name = gnome_rr_output_get_display_name (output);
-		text = g_strdup_printf ("%s (%s)", name, disp_name);
+		vendor = cc_display_monitor_get_vendor_name (monitor),
+		product = cc_display_monitor_get_product_name (monitor),
+		serial = cc_display_monitor_get_product_serial (monitor);
+		connector = cc_display_monitor_get_connector_name (monitor);
+		disp_name = cc_display_monitor_get_ui_name (monitor);
 
-		gnome_rr_output_get_ids_from_edid (output,
-						   &vendor,
-						   &product,
-						   &serial);
-		variant = g_variant_new_strv ((const gchar *[]) { vendor, product, serial }, 3);
+		variant = g_variant_new_strv ((const gchar *[]) { vendor, product, serial, connector }, 4);
 
-		gtk_string_list_append (list, text);
+		name = g_strdup_printf ("%s%s%s%s", disp_name,
+					need_connector_name ? " (" : "",
+					need_connector_name ? connector : "",
+					need_connector_name ? ")" : "");
+
+		gtk_string_list_append (list, name);
 		obj = g_list_model_get_item (G_LIST_MODEL (list), idx);
 		g_object_set_data_full (G_OBJECT (obj), "value-output",
 					variant, (GDestroyNotify) g_variant_unref);
@@ -654,7 +678,6 @@ update_displays_model (CcWacomPage *page)
 
 		idx++;
 		gtk_string_list_append (list, _("Automatic"));
-		automatic_item = idx;
 
 		user_value = g_settings_get_user_value (page->wacom_settings, "output");
 		if (!user_value)
@@ -666,7 +689,7 @@ update_displays_model (CcWacomPage *page)
 	adw_combo_row_set_selected (ADW_COMBO_ROW (page->tablet_display), cur);
 	g_signal_handlers_unblock_by_func (page->tablet_display, on_display_selected, page);
 
-	gtk_widget_set_sensitive (page->tablet_calibrate, cur == automatic_item);
+	gtk_widget_set_sensitive (page->tablet_calibrate, has_monitor (page));
 }
 
 static void
@@ -675,83 +698,68 @@ cc_wacom_page_init (CcWacomPage *page)
 	g_autoptr (GError) error = NULL;
 
 	gtk_widget_init_template (GTK_WIDGET (page));
-	page->rr_screen = gnome_rr_screen_new (gdk_display_get_default (), &error);
-
-	if (error)
-		g_warning ("Could not get RR screen: %s", error->message);
-
-	g_signal_connect_object (page->rr_screen, "changed",
-				 G_CALLBACK (update_displays_model),
-				 page, G_CONNECT_SWAPPED);
+	page->display_config_manager = cc_display_config_manager_dbus_new ();
+	g_signal_connect_object (page->display_config_manager, "changed",
+				 G_CALLBACK (update_displays_model), page,
+				 G_CONNECT_SWAPPED);
 }
 
 static void
 set_icon_name (CcWacomPage *page,
-	       GtkWidget   *widget,
 	       const char  *icon_name)
 {
 	g_autofree gchar *resource = NULL;
 
 	resource = g_strdup_printf ("/org/gnome/control-center/wacom/%s.svg", icon_name);
-	gtk_picture_set_resource (GTK_PICTURE (widget), resource);
-}
 
-static gboolean
-has_monitor (CcWacomPage *page)
-{
-	WacomIntegrationFlags integration_flags;
-
-	integration_flags = cc_wacom_device_get_integration_flags (page->stylus);
-
-	return ((integration_flags &
-		 (WACOM_DEVICE_INTEGRATED_DISPLAY | WACOM_DEVICE_INTEGRATED_SYSTEM)) != 0);
+	cc_mask_paintable_set_resource_scaled (page->tablet_paintable, resource, GTK_WIDGET (page));
 }
 
 static void
 update_pad_availability (CcWacomPage *page)
 {
-	gtk_widget_set_visible (page->tablet_map_buttons, page->pads != NULL);
+	gboolean is_fallback = cc_wacom_device_is_fallback (page->stylus);
+
+	gtk_widget_set_visible (page->tablet_map_buttons, !is_fallback && page->pad != NULL);
 }
 
 static void
 check_add_pad (CcWacomPage *page,
 	       GsdDevice   *gsd_device)
 {
-	g_autoptr(CcWacomDevice) wacom_device = NULL;
+	const gchar *stylus_vendor, *stylus_product;
+	const gchar *pad_vendor, *pad_product;
+	GsdDevice *stylus_device;
 
 	if ((gsd_device_get_device_type (gsd_device) & GSD_DEVICE_TYPE_PAD) == 0)
 		return;
 
-	if (!gsd_device_shares_group (cc_wacom_device_get_device (page->stylus),
-				      gsd_device))
+	stylus_device = cc_wacom_device_get_device (page->stylus);
+	gsd_device_get_device_ids (cc_wacom_device_get_device (page->stylus),
+				   &stylus_vendor, &stylus_product);
+	gsd_device_get_device_ids (gsd_device, &pad_vendor, &pad_product);
+
+	if (!gsd_device_shares_group (stylus_device, gsd_device) ||
+	    g_strcmp0 (stylus_vendor, pad_vendor) != 0 ||
+	    g_strcmp0 (stylus_product, pad_product) != 0)
 		return;
 
-	wacom_device = cc_wacom_device_new (gsd_device);
-	if (!wacom_device)
-		return;
-
-	page->pads = g_list_prepend (page->pads, g_steal_pointer (&wacom_device));
-	update_pad_availability (page);
+	page->pad = cc_wacom_device_new (gsd_device);
+	if (page->pad)
+		update_pad_availability (page);
 }
 
 static void
 check_remove_pad (CcWacomPage *page,
 		  GsdDevice   *gsd_device)
 {
-	GList *l;
-
 	if ((gsd_device_get_device_type (gsd_device) & GSD_DEVICE_TYPE_PAD) == 0)
 		return;
 
-	for (l = page->pads; l; l = l->next) {
-		CcWacomDevice *wacom_device = l->data;
-		if (cc_wacom_device_get_device (wacom_device) == gsd_device) {
-			page->pads = g_list_delete_link (page->pads, l);
-			g_object_unref (wacom_device);
-		}
+	if (cc_wacom_device_get_device (page->pad) == gsd_device) {
+		g_clear_object (&page->pad);
+		update_pad_availability (page);
 	}
-
-	update_pad_availability (page);
 }
 
 static GVariant *
@@ -777,6 +785,27 @@ tablet_mode_bind_get (GValue   *value,
 	return TRUE;
 }
 
+static void
+on_tablet_button_location_changed (CcWacomPage *page,
+				   gchar       *key)
+{
+	const char *active_name;
+	bool left_handed;
+
+	g_signal_handlers_block_by_func (page->tablet_button_location_group,
+					 on_tablet_button_location_changed,
+					 page);
+
+	active_name = adw_toggle_group_get_active_name (page->tablet_button_location_group);
+
+	left_handed = g_str_equal (active_name, "right");
+	g_settings_set_boolean (page->wacom_settings, "left-handed", left_handed);
+
+	g_signal_handlers_unblock_by_func (page->tablet_button_location_group,
+					   on_tablet_button_location_changed,
+					   page);
+}
+
 GtkWidget *
 cc_wacom_page_new (CcWacomPanel  *panel,
 		   CcWacomDevice *stylus)
@@ -784,6 +813,7 @@ cc_wacom_page_new (CcWacomPanel  *panel,
 	g_autoptr (GList) pads = NULL;
 	CcWacomPage *page;
 	GList *l;
+	gboolean left_handed;
 
 	g_return_val_if_fail (CC_IS_WACOM_DEVICE (stylus), NULL);
 
@@ -792,7 +822,7 @@ cc_wacom_page_new (CcWacomPanel  *panel,
 	page->panel = panel;
 	page->stylus = stylus;
 
-	gtk_widget_set_visible (page->tablet_left_handed,
+	gtk_widget_set_visible (GTK_WIDGET (page->tablet_button_location_row),
 				get_layout_type (stylus) == LAYOUT_REVERSIBLE);
 	gtk_widget_set_visible (page->tablet_calibrate,
 				get_layout_type (stylus) == LAYOUT_SCREEN);
@@ -807,7 +837,7 @@ cc_wacom_page_new (CcWacomPanel  *panel,
 					       cc_wacom_device_get_description (stylus));
 
 	g_settings_bind_with_mapping (page->wacom_settings, "mapping",
-				      page->tablet_mode_switch, "active",
+				      page->tablet_mode_row, "active",
 				      G_SETTINGS_BIND_DEFAULT,
 				      tablet_mode_bind_get,
 				      tablet_mode_bind_set,
@@ -818,15 +848,17 @@ cc_wacom_page_new (CcWacomPanel  *panel,
 				      tablet_mode_bind_get,
 				      tablet_mode_bind_set,
 				      NULL, NULL);
-	g_settings_bind (page->wacom_settings, "left-handed",
-			 page->tablet_left_handed_switch, "active",
-			 G_SETTINGS_BIND_DEFAULT);
+
+	left_handed = g_settings_get_boolean (page->wacom_settings, "left-handed");
+	adw_toggle_group_set_active_name (page->tablet_button_location_group,
+					  left_handed ? "right" : "left");
+
 	g_settings_bind (page->wacom_settings, "keep-aspect",
-			 page->tablet_aspect_ratio_switch, "active",
+			 page->tablet_aspect_ratio_row, "active",
 			 G_SETTINGS_BIND_DEFAULT);
 
 	/* Tablet icon */
-	set_icon_name (page, page->tablet_icon, cc_wacom_device_get_icon_name (stylus));
+	set_icon_name (page, cc_wacom_device_get_icon_name (stylus));
 
 	/* Listen to changes in related/paired pads */
 	page->manager = gsd_device_manager_get ();

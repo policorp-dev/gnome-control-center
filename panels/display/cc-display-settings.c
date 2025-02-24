@@ -34,7 +34,7 @@ struct _CcDisplaySettings
 
   gboolean          updating;
   gboolean          num_scales;
-  gboolean          folded;
+  gboolean          collapsed;
   guint             idle_udpate_id;
 
   gboolean          has_accelerometer;
@@ -47,16 +47,19 @@ struct _CcDisplaySettings
   GListModel       *scale_list;
 
   GtkWidget        *enabled_listbox;
-  AdwActionRow     *enabled_row;
-  GtkSwitch        *enabled_switch;
+  AdwSwitchRow     *enabled_row;
   GtkWidget        *orientation_row;
   GtkWidget        *refresh_rate_row;
+  AdwExpanderRow   *refresh_rate_expander_row;
+  GtkLabel         *refresh_rate_expander_suffix_label;
+  AdwSwitchRow     *variable_refresh_rate_row;
+  AdwComboRow      *preferred_refresh_rate_row;
   GtkWidget        *resolution_row;
-  GtkWidget        *scale_bbox;
+  AdwToggleGroup   *scale_toggle_group;
   GtkWidget        *scale_buttons_row;
   GtkWidget        *scale_combo_row;
-  GtkWidget        *underscanning_row;
-  GtkWidget        *underscanning_switch;
+  AdwSwitchRow     *hdr_row;
+  AdwSwitchRow     *underscanning_row;
 };
 
 typedef struct _CcDisplaySettings CcDisplaySettings;
@@ -73,10 +76,12 @@ G_DEFINE_TYPE (CcDisplaySettings, cc_display_settings, GTK_TYPE_BOX)
 
 static GParamSpec *props[PROP_LAST];
 
-static void on_scale_btn_active_changed_cb (GtkWidget         *widget,
-                                            GParamSpec        *pspec,
-                                            CcDisplaySettings *self);
-
+typedef enum
+{
+  CC_DISPLAY_RATIO_LANDSCAPE,
+  CC_DISPLAY_RATIO_SQUARE,
+  CC_DISPLAY_RATIO_PORTRAIT
+} CcDisplayRatio;
 
 static gboolean
 should_show_rotation (CcDisplaySettings *self)
@@ -101,24 +106,74 @@ should_show_rotation (CcDisplaySettings *self)
 }
 
 static const gchar *
-string_for_rotation (CcDisplayRotation rotation)
+string_for_rotation (CcDisplayRotation rotation,
+                     CcDisplayRatio ratio)
 {
-  switch (rotation)
+  switch (ratio)
     {
-    case CC_DISPLAY_ROTATION_NONE:
-    case CC_DISPLAY_ROTATION_180_FLIPPED:
-      return C_("Display rotation", "Landscape");
-    case CC_DISPLAY_ROTATION_90:
-    case CC_DISPLAY_ROTATION_270_FLIPPED:
-      return C_("Display rotation", "Portrait Right");
-    case CC_DISPLAY_ROTATION_270:
-    case CC_DISPLAY_ROTATION_90_FLIPPED:
-      return C_("Display rotation", "Portrait Left");
-    case CC_DISPLAY_ROTATION_180:
-    case CC_DISPLAY_ROTATION_FLIPPED:
-      return C_("Display rotation", "Landscape (flipped)");
+    case CC_DISPLAY_RATIO_LANDSCAPE:
+      {
+        switch (rotation)
+          {
+          case CC_DISPLAY_ROTATION_NONE:
+          case CC_DISPLAY_ROTATION_180_FLIPPED:
+            return C_("Display rotation", "Landscape");
+          case CC_DISPLAY_ROTATION_90:
+          case CC_DISPLAY_ROTATION_270_FLIPPED:
+            return C_("Display rotation", "Portrait Right");
+          case CC_DISPLAY_ROTATION_270:
+          case CC_DISPLAY_ROTATION_90_FLIPPED:
+            return C_("Display rotation", "Portrait Left");
+          case CC_DISPLAY_ROTATION_180:
+          case CC_DISPLAY_ROTATION_FLIPPED:
+            return C_("Display rotation", "Landscape (flipped)");
+          default:
+            return "";
+          }
+      }
+    case CC_DISPLAY_RATIO_PORTRAIT:
+      {
+        switch (rotation)
+          {
+          case CC_DISPLAY_ROTATION_NONE:
+          case CC_DISPLAY_ROTATION_180_FLIPPED:
+            return C_("Display rotation", "Portrait");
+          case CC_DISPLAY_ROTATION_90:
+          case CC_DISPLAY_ROTATION_270_FLIPPED:
+            return C_("Display rotation", "Landscape Right");
+          case CC_DISPLAY_ROTATION_270:
+          case CC_DISPLAY_ROTATION_90_FLIPPED:
+            return C_("Display rotation", "Landscape Left");
+          case CC_DISPLAY_ROTATION_180:
+          case CC_DISPLAY_ROTATION_FLIPPED:
+            return C_("Display rotation", "Portrait (flipped)");
+          default:
+            return "";
+          }
+      }
+    case CC_DISPLAY_RATIO_SQUARE:
+      {
+        switch (rotation)
+          {
+          case CC_DISPLAY_ROTATION_NONE:
+          case CC_DISPLAY_ROTATION_180_FLIPPED:
+            return C_("Display rotation", "Upright");
+          case CC_DISPLAY_ROTATION_90:
+          case CC_DISPLAY_ROTATION_270_FLIPPED:
+            return C_("Display rotation", "Right");
+          case CC_DISPLAY_ROTATION_270:
+          case CC_DISPLAY_ROTATION_90_FLIPPED:
+            return C_("Display rotation", "Left");
+          case CC_DISPLAY_ROTATION_180:
+          case CC_DISPLAY_ROTATION_FLIPPED:
+            return C_("Display rotation", "Flipped");
+          default:
+            return "";
+          }
+      }
+    default:
+      return "";
     }
-  return "";
 }
 
 static const gchar *
@@ -181,6 +236,75 @@ make_refresh_rate_string (CcDisplayMode *mode)
 }
 
 static gchar *
+make_variable_refresh_rate_string (CcDisplayMonitor *output,
+                                   CcDisplayMode    *mode)
+{
+  int min_freq;
+
+  min_freq = cc_display_monitor_get_min_freq (output);
+  if (min_freq > 0)
+    {
+      /* Translators:
+       * 1. "Variable" is an adjective that refers to the refresh rate
+       * 2. The formatting sequence is a range separated by an en-dash
+       *    (unicode "\u2013"). For example: "Variable (48–144.97 Hz)"
+       */
+      return g_strdup_printf (_("Variable (%d\u2013%.2lf Hz)"),
+                              min_freq,
+                              cc_display_mode_get_freq_f (mode));
+    }
+  else
+    {
+      /* Translators: "Variable" is an adjective that refers to the refresh rate */
+      return g_strdup_printf (_("Variable (up to %.2lf Hz)"),
+                              cc_display_mode_get_freq_f (mode));
+    }
+}
+
+static gchar *
+make_expander_refresh_rate_string (CcDisplayMonitor *output,
+                                   CcDisplayMode    *mode)
+{
+  switch (cc_display_mode_get_refresh_rate_mode (mode))
+    {
+    case MODE_REFRESH_RATE_MODE_FIXED:
+      return make_refresh_rate_string (mode);
+    case MODE_REFRESH_RATE_MODE_VARIABLE:
+      return make_variable_refresh_rate_string (output, mode);
+    default:
+      g_assert_not_reached();
+    }
+
+  return NULL;
+}
+
+static gboolean
+mode_to_refresh_rate_transform_func (GBinding          *binding,
+                                     const GValue      *source_value,
+                                     GValue            *target_value,
+                                     CcDisplaySettings *self)
+{
+  CcDisplayMode *mode;
+  gchar *refresh_rate_string;
+
+  if (!G_VALUE_HOLDS_OBJECT (source_value))
+    return FALSE;
+
+  if (!G_VALUE_HOLDS_STRING (target_value))
+    return FALSE;
+
+  mode = CC_DISPLAY_MODE (g_value_get_object (source_value));
+  g_return_val_if_fail (mode != NULL, FALSE);
+
+  refresh_rate_string =
+    make_expander_refresh_rate_string (self->selected_output, mode);
+
+  g_value_take_string (target_value, refresh_rate_string);
+
+  return TRUE;
+}
+
+static gchar *
 make_resolution_string (CcDisplayMode *mode)
 {
   const char *interlaced;
@@ -228,22 +352,29 @@ sort_modes_by_area_desc (CcDisplayMode *a, CcDisplayMode *b)
 }
 
 static gint
-sort_modes_by_freq_desc (CcDisplayMode *a, CcDisplayMode *b)
+sort_modes_by_refresh_rate_desc (CcDisplayMode *a, CcDisplayMode *b)
 {
+  if (cc_display_mode_get_refresh_rate_mode (a) != cc_display_mode_get_refresh_rate_mode (b))
+    {
+      if (cc_display_mode_get_refresh_rate_mode (a) == MODE_REFRESH_RATE_MODE_VARIABLE)
+        return -1;
+      else
+        return 1;
+    }
+
   double delta = (cc_display_mode_get_freq_f (b) - cc_display_mode_get_freq_f (a))*1000.;
+
   return delta;
 }
 
 static gboolean
 cc_display_settings_rebuild_ui (CcDisplaySettings *self)
 {
-  GtkWidget *child;
   g_autolist(CcDisplayMode) clone_modes = NULL;
   GList *modes;
   GList *item;
   gint width, height;
   CcDisplayMode *current_mode;
-  GtkToggleButton *group = NULL;
   g_autoptr(GArray) scales = NULL;
   gint i;
 
@@ -254,20 +385,27 @@ cc_display_settings_rebuild_ui (CcDisplaySettings *self)
       gtk_widget_set_visible (self->enabled_listbox, FALSE);
       gtk_widget_set_visible (self->orientation_row, FALSE);
       gtk_widget_set_visible (self->refresh_rate_row, FALSE);
+      gtk_widget_set_visible (GTK_WIDGET (self->refresh_rate_expander_row), FALSE);
       gtk_widget_set_visible (self->resolution_row, FALSE);
       gtk_widget_set_visible (self->scale_combo_row, FALSE);
       gtk_widget_set_visible (self->scale_buttons_row, FALSE);
-      gtk_widget_set_visible (self->underscanning_row, FALSE);
+      gtk_widget_set_visible (GTK_WIDGET (self->hdr_row), FALSE);
+      gtk_widget_set_visible (GTK_WIDGET (self->underscanning_row), FALSE);
 
       return G_SOURCE_REMOVE;
     }
 
-  g_object_freeze_notify ((GObject*) self->enabled_switch);
+  g_object_freeze_notify ((GObject*) self->enabled_row);
   g_object_freeze_notify ((GObject*) self->orientation_row);
   g_object_freeze_notify ((GObject*) self->refresh_rate_row);
+  g_object_freeze_notify ((GObject*) self->refresh_rate_expander_row);
+  g_object_freeze_notify ((GObject*) self->variable_refresh_rate_row);
+  g_object_freeze_notify ((GObject*) self->preferred_refresh_rate_row);
   g_object_freeze_notify ((GObject*) self->resolution_row);
   g_object_freeze_notify ((GObject*) self->scale_combo_row);
-  g_object_freeze_notify ((GObject*) self->underscanning_switch);
+  g_object_freeze_notify ((GObject*) self->hdr_row);
+  g_object_freeze_notify ((GObject*) self->underscanning_row);
+  g_object_freeze_notify ((GObject*) self->scale_toggle_group);
 
   cc_display_monitor_get_geometry (self->selected_output, NULL, NULL, &width, &height);
 
@@ -285,8 +423,8 @@ cc_display_settings_rebuild_ui (CcDisplaySettings *self)
   /* Enabled Switch */
   adw_preferences_row_set_title (ADW_PREFERENCES_ROW (self->enabled_row),
                                  cc_display_monitor_get_ui_name (self->selected_output));
-  gtk_switch_set_active (GTK_SWITCH (self->enabled_switch),
-                         cc_display_monitor_is_active (self->selected_output));
+  adw_switch_row_set_active (self->enabled_row,
+                             cc_display_monitor_is_active (self->selected_output));
 
   if (should_show_rotation (self))
     {
@@ -295,6 +433,20 @@ cc_display_settings_rebuild_ui (CcDisplaySettings *self)
                                         CC_DISPLAY_ROTATION_90,
                                         CC_DISPLAY_ROTATION_270,
                                         CC_DISPLAY_ROTATION_180 };
+      CcDisplayRatio ratio;
+
+      if (width > height)
+        {
+          ratio = CC_DISPLAY_RATIO_LANDSCAPE;
+        }
+      else if (width < height)
+        {
+          ratio = CC_DISPLAY_RATIO_PORTRAIT;
+        }
+      else
+        {
+          ratio = CC_DISPLAY_RATIO_SQUARE;
+        }
 
       gtk_widget_set_visible (self->orientation_row, TRUE);
 
@@ -310,7 +462,7 @@ cc_display_settings_rebuild_ui (CcDisplaySettings *self)
             continue;
 
           gtk_string_list_append (GTK_STRING_LIST (self->orientation_list),
-                                  string_for_rotation (rotations[i]));
+                                  string_for_rotation (rotations[i], ratio));
           obj = g_list_model_get_item (self->orientation_list, i);
           g_object_set_data (G_OBJECT (obj), "rotation-value", GINT_TO_POINTER (rotations[i]));
 
@@ -328,9 +480,12 @@ cc_display_settings_rebuild_ui (CcDisplaySettings *self)
   if (!cc_display_config_is_cloning (self->config))
     {
       GList *item;
-      gdouble freq;
+      gdouble current_freq;
+      CcDisplayModeRefreshRateMode current_refresh_rate_mode;
+      gboolean has_variable_refresh_rate_modes = FALSE;
 
-      freq = cc_display_mode_get_freq_f (current_mode);
+      current_freq = cc_display_mode_get_freq_f (current_mode);
+      current_refresh_rate_mode = cc_display_mode_get_refresh_rate_mode (current_mode);
 
       modes = cc_display_monitor_get_modes (self->selected_output);
 
@@ -341,9 +496,18 @@ cc_display_settings_rebuild_ui (CcDisplaySettings *self)
           gint w, h;
           guint new;
           CcDisplayMode *mode = CC_DISPLAY_MODE (item->data);
+          CcDisplayModeRefreshRateMode refresh_rate_mode;
 
           cc_display_mode_get_resolution (mode, &w, &h);
           if (w != width || h != height)
+            continue;
+
+          refresh_rate_mode = cc_display_mode_get_refresh_rate_mode (mode);
+
+          if (refresh_rate_mode == MODE_REFRESH_RATE_MODE_VARIABLE)
+            has_variable_refresh_rate_modes = TRUE;
+
+          if (current_refresh_rate_mode != refresh_rate_mode)
             continue;
 
           /* At some point we used to filter very close resolutions,
@@ -351,17 +515,36 @@ cc_display_settings_rebuild_ui (CcDisplaySettings *self)
            */
           new = g_list_store_insert_sorted (self->refresh_rate_list,
                                             mode,
-                                            (GCompareDataFunc) sort_modes_by_freq_desc,
+                                            (GCompareDataFunc) sort_modes_by_refresh_rate_desc,
                                             NULL);
-          if (freq == cc_display_mode_get_freq_f (mode))
-            adw_combo_row_set_selected (ADW_COMBO_ROW (self->refresh_rate_row), new);
+
+          if (current_freq != cc_display_mode_get_freq_f (mode))
+            continue;
+
+          adw_combo_row_set_selected (ADW_COMBO_ROW (self->refresh_rate_row), new);
+          adw_combo_row_set_selected (self->preferred_refresh_rate_row, new);
         }
 
-      gtk_widget_set_visible (self->refresh_rate_row, TRUE);
+      adw_switch_row_set_active (self->variable_refresh_rate_row,
+                                 current_refresh_rate_mode == MODE_REFRESH_RATE_MODE_VARIABLE);
+      gtk_widget_set_sensitive (GTK_WIDGET (self->variable_refresh_rate_row),
+                                has_variable_refresh_rate_modes);
+
+      if (cc_display_monitor_supports_variable_refresh_rate (self->selected_output))
+        {
+          gtk_widget_set_visible (self->refresh_rate_row, FALSE);
+          gtk_widget_set_visible (GTK_WIDGET (self->refresh_rate_expander_row), TRUE);
+        }
+      else
+        {
+          gtk_widget_set_visible (self->refresh_rate_row, TRUE);
+          gtk_widget_set_visible (GTK_WIDGET (self->refresh_rate_expander_row), FALSE);
+        }
     }
   else
     {
       gtk_widget_set_visible (self->refresh_rate_row, FALSE);
+      gtk_widget_set_visible (GTK_WIDGET (self->refresh_rate_expander_row), FALSE);
     }
 
 
@@ -413,10 +596,8 @@ cc_display_settings_rebuild_ui (CcDisplaySettings *self)
           g_list_store_insert (self->resolution_list, ins, mode);
     }
 
-
   /* Scale row is usually shown. */
-  while ((child = gtk_widget_get_first_child (self->scale_bbox)) != NULL)
-    gtk_box_remove (GTK_BOX (self->scale_bbox), child);
+  adw_toggle_group_remove_all (self->scale_toggle_group);
 
   gtk_string_list_splice (GTK_STRING_LIST (self->scale_list),
                           0,
@@ -429,7 +610,7 @@ cc_display_settings_rebuild_ui (CcDisplaySettings *self)
       g_autofree gchar *scale_str = NULL;
       g_autoptr(GObject) value_object = NULL;
       double scale = g_array_index (scales, double, i);
-      GtkWidget *scale_btn;
+      AdwToggle *scale_toggle;
       gboolean is_selected;
 
       /* ComboRow */
@@ -445,39 +626,46 @@ cc_display_settings_rebuild_ui (CcDisplaySettings *self)
         adw_combo_row_set_selected (ADW_COMBO_ROW (self->scale_combo_row),
                                     g_list_model_get_n_items (G_LIST_MODEL (self->scale_list)) - 1);
 
-      /* ButtonBox */
-      scale_btn = gtk_toggle_button_new_with_label (scale_str);
-      gtk_toggle_button_set_group (GTK_TOGGLE_BUTTON (scale_btn), group);
-      g_object_set_data_full (G_OBJECT (scale_btn), "scale",
+      /* AdwToggle */
+      scale_toggle = adw_toggle_new ();
+      adw_toggle_set_label (scale_toggle, scale_str);
+
+      g_object_set_data_full (G_OBJECT (scale_toggle), "scale",
                               g_memdup2 (&scale, sizeof (double)), g_free);
+      adw_toggle_group_add (self->scale_toggle_group, scale_toggle);
 
-      if (!group)
-        group = GTK_TOGGLE_BUTTON (scale_btn);
-      gtk_box_append (GTK_BOX (self->scale_bbox), scale_btn);
-      /* Set active before connecting the signal */
       if (is_selected)
-        gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (scale_btn), TRUE);
+        adw_toggle_group_set_active (self->scale_toggle_group,
+                                     adw_toggle_group_get_n_toggles (self->scale_toggle_group) - 1);
 
-      g_signal_connect_object (scale_btn,
-                               "notify::active",
-                               G_CALLBACK (on_scale_btn_active_changed_cb),
-                               self, 0);
     }
-  cc_display_settings_refresh_layout (self, self->folded);
+  cc_display_settings_refresh_layout (self, self->collapsed);
 
-  gtk_widget_set_visible (self->underscanning_row,
+  gtk_widget_set_visible (GTK_WIDGET (self->hdr_row),
+                          cc_display_monitor_supports_color_mode (self->selected_output,
+                                                                  CC_DISPLAY_COLOR_MODE_BT2100));
+  adw_switch_row_set_active (self->hdr_row,
+                             cc_display_monitor_get_color_mode (self->selected_output) ==
+                             CC_DISPLAY_COLOR_MODE_BT2100);
+
+  gtk_widget_set_visible (GTK_WIDGET (self->underscanning_row),
                           cc_display_monitor_supports_underscanning (self->selected_output) &&
                           !cc_display_config_is_cloning (self->config));
-  gtk_switch_set_active (GTK_SWITCH (self->underscanning_switch),
-                         cc_display_monitor_get_underscanning (self->selected_output));
+  adw_switch_row_set_active (self->underscanning_row,
+                             cc_display_monitor_get_underscanning (self->selected_output));
 
   self->updating = TRUE;
-  g_object_thaw_notify ((GObject*) self->enabled_switch);
+  g_object_thaw_notify ((GObject*) self->enabled_row);
   g_object_thaw_notify ((GObject*) self->orientation_row);
   g_object_thaw_notify ((GObject*) self->refresh_rate_row);
+  g_object_thaw_notify ((GObject*) self->refresh_rate_expander_row);
+  g_object_thaw_notify ((GObject*) self->variable_refresh_rate_row);
+  g_object_thaw_notify ((GObject*) self->preferred_refresh_rate_row);
   g_object_thaw_notify ((GObject*) self->resolution_row);
   g_object_thaw_notify ((GObject*) self->scale_combo_row);
-  g_object_thaw_notify ((GObject*) self->underscanning_switch);
+  g_object_thaw_notify ((GObject*) self->hdr_row);
+  g_object_thaw_notify ((GObject*) self->underscanning_row);
+  g_object_thaw_notify ((GObject*) self->scale_toggle_group);
   self->updating = FALSE;
 
   return G_SOURCE_REMOVE;
@@ -498,23 +686,19 @@ on_output_changed_cb (CcDisplaySettings *self,
 }
 
 static void
-on_enabled_switch_active_changed_cb (GtkWidget         *widget,
-                                     GParamSpec        *pspec,
-                                     CcDisplaySettings *self)
+on_enabled_row_active_changed_cb (CcDisplaySettings *self)
 {
   if (self->updating)
     return;
 
   cc_display_monitor_set_active (self->selected_output,
-                                 gtk_switch_get_active (self->enabled_switch));
+                                 adw_switch_row_get_active (self->enabled_row));
 
   g_signal_emit_by_name (G_OBJECT (self), "updated", self->selected_output);
 }
 
 static void
-on_orientation_selection_changed_cb (GtkWidget         *widget,
-                                     GParamSpec        *pspec,
-                                     CcDisplaySettings *self)
+on_orientation_selection_changed_cb (CcDisplaySettings *self)
 {
   gint idx;
   g_autoptr(GObject) obj = NULL;
@@ -535,9 +719,7 @@ on_orientation_selection_changed_cb (GtkWidget         *widget,
 }
 
 static void
-on_refresh_rate_selection_changed_cb (GtkWidget         *widget,
-                                      GParamSpec        *pspec,
-                                      CcDisplaySettings *self)
+on_refresh_rate_selection_changed_cb (CcDisplaySettings *self)
 {
   gint idx;
   g_autoptr(CcDisplayMode) mode = NULL;
@@ -557,9 +739,27 @@ on_refresh_rate_selection_changed_cb (GtkWidget         *widget,
 }
 
 static void
-on_resolution_selection_changed_cb (GtkWidget         *widget,
-                                    GParamSpec        *pspec,
-                                    CcDisplaySettings *self)
+on_variable_refresh_rate_active_changed_cb (CcDisplaySettings *self)
+{
+  if (self->updating)
+    return;
+
+  if (!adw_switch_row_get_active (self->variable_refresh_rate_row))
+    {
+      cc_display_monitor_set_refresh_rate_mode (self->selected_output,
+                                                MODE_REFRESH_RATE_MODE_FIXED);
+    }
+  else
+    {
+      cc_display_monitor_set_refresh_rate_mode (self->selected_output,
+                                                MODE_REFRESH_RATE_MODE_VARIABLE);
+    }
+
+  g_signal_emit_by_name (G_OBJECT (self), "updated", self->selected_output);
+}
+
+static void
+on_resolution_selection_changed_cb (CcDisplaySettings *self)
 {
   gint idx;
   g_autoptr(CcDisplayMode) mode = NULL;
@@ -583,18 +783,22 @@ on_resolution_selection_changed_cb (GtkWidget         *widget,
 }
 
 static void
-on_scale_btn_active_changed_cb (GtkWidget         *widget,
-                                GParamSpec        *pspec,
-                                CcDisplaySettings *self)
+on_scale_btn_active_changed_cb (CcDisplaySettings *self)
 {
   gdouble scale;
+  AdwToggle *scale_toggle;
+  guint current_toggle_id;
+
   if (self->updating)
     return;
 
-  if (!gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (widget)))
+  current_toggle_id = adw_toggle_group_get_active (self->scale_toggle_group);
+  if (current_toggle_id == GTK_INVALID_LIST_POSITION)
     return;
 
-  scale = *(gdouble*) g_object_get_data (G_OBJECT (widget), "scale");
+  scale_toggle = adw_toggle_group_get_toggle (self->scale_toggle_group, current_toggle_id);
+
+  scale = *(gdouble *) g_object_get_data (G_OBJECT (scale_toggle), "scale");
   cc_display_monitor_set_scale (self->selected_output,
                                 scale);
 
@@ -602,9 +806,7 @@ on_scale_btn_active_changed_cb (GtkWidget         *widget,
 }
 
 static void
-on_scale_selection_changed_cb (GtkWidget         *widget,
-                               GParamSpec        *pspec,
-                               CcDisplaySettings *self)
+on_scale_selection_changed_cb (CcDisplaySettings *self)
 {
   int idx;
   double scale;
@@ -625,15 +827,32 @@ on_scale_selection_changed_cb (GtkWidget         *widget,
 }
 
 static void
-on_underscanning_switch_active_changed_cb (GtkWidget         *widget,
-                                           GParamSpec        *pspec,
-                                           CcDisplaySettings *self)
+on_hdr_row_active_changed_cb (CcDisplaySettings *self)
+{
+  CcDisplayColorMode color_mode;
+
+  if (self->updating)
+    return;
+
+  if (adw_switch_row_get_active (self->hdr_row))
+    color_mode = CC_DISPLAY_COLOR_MODE_BT2100;
+  else
+    color_mode = CC_DISPLAY_COLOR_MODE_DEFAULT;
+
+  cc_display_monitor_set_color_mode (self->selected_output,
+                                     color_mode);
+
+  g_signal_emit_by_name (G_OBJECT (self), "updated", self->selected_output);
+}
+
+static void
+on_underscanning_row_active_changed_cb (CcDisplaySettings *self)
 {
   if (self->updating)
     return;
 
   cc_display_monitor_set_underscanning (self->selected_output,
-                                        gtk_switch_get_active (GTK_SWITCH (self->underscanning_switch)));
+                                        adw_switch_row_get_active (self->underscanning_row));
 
   g_signal_emit_by_name (G_OBJECT (self), "updated", self->selected_output);
 }
@@ -704,9 +923,7 @@ cc_display_settings_finalize (GObject *object)
   g_clear_object (&self->resolution_list);
   g_clear_object (&self->scale_list);
 
-  if (self->idle_udpate_id)
-    g_source_remove (self->idle_udpate_id);
-  self->idle_udpate_id = 0;
+  g_clear_handle_id (&self->idle_udpate_id, g_source_remove);
 
   G_OBJECT_CLASS (cc_display_settings_parent_class)->finalize (object);
 }
@@ -753,22 +970,28 @@ cc_display_settings_class_init (CcDisplaySettingsClass *klass)
 
   gtk_widget_class_bind_template_child (widget_class, CcDisplaySettings, enabled_listbox);
   gtk_widget_class_bind_template_child (widget_class, CcDisplaySettings, enabled_row);
-  gtk_widget_class_bind_template_child (widget_class, CcDisplaySettings, enabled_switch);
   gtk_widget_class_bind_template_child (widget_class, CcDisplaySettings, orientation_row);
   gtk_widget_class_bind_template_child (widget_class, CcDisplaySettings, refresh_rate_row);
+  gtk_widget_class_bind_template_child (widget_class, CcDisplaySettings, refresh_rate_expander_row);
+  gtk_widget_class_bind_template_child (widget_class, CcDisplaySettings, refresh_rate_expander_suffix_label);
+  gtk_widget_class_bind_template_child (widget_class, CcDisplaySettings, variable_refresh_rate_row);
+  gtk_widget_class_bind_template_child (widget_class, CcDisplaySettings, preferred_refresh_rate_row);
   gtk_widget_class_bind_template_child (widget_class, CcDisplaySettings, resolution_row);
-  gtk_widget_class_bind_template_child (widget_class, CcDisplaySettings, scale_bbox);
+  gtk_widget_class_bind_template_child (widget_class, CcDisplaySettings, scale_toggle_group);
   gtk_widget_class_bind_template_child (widget_class, CcDisplaySettings, scale_buttons_row);
   gtk_widget_class_bind_template_child (widget_class, CcDisplaySettings, scale_combo_row);
+  gtk_widget_class_bind_template_child (widget_class, CcDisplaySettings, hdr_row);
   gtk_widget_class_bind_template_child (widget_class, CcDisplaySettings, underscanning_row);
-  gtk_widget_class_bind_template_child (widget_class, CcDisplaySettings, underscanning_switch);
 
-  gtk_widget_class_bind_template_callback (widget_class, on_enabled_switch_active_changed_cb);
+  gtk_widget_class_bind_template_callback (widget_class, on_enabled_row_active_changed_cb);
   gtk_widget_class_bind_template_callback (widget_class, on_orientation_selection_changed_cb);
   gtk_widget_class_bind_template_callback (widget_class, on_refresh_rate_selection_changed_cb);
+  gtk_widget_class_bind_template_callback (widget_class, on_variable_refresh_rate_active_changed_cb);
   gtk_widget_class_bind_template_callback (widget_class, on_resolution_selection_changed_cb);
   gtk_widget_class_bind_template_callback (widget_class, on_scale_selection_changed_cb);
-  gtk_widget_class_bind_template_callback (widget_class, on_underscanning_switch_active_changed_cb);
+  gtk_widget_class_bind_template_callback (widget_class, on_scale_btn_active_changed_cb);
+  gtk_widget_class_bind_template_callback (widget_class, on_hdr_row_active_changed_cb);
+  gtk_widget_class_bind_template_callback (widget_class, on_underscanning_row_active_changed_cb);
 }
 
 static void
@@ -797,6 +1020,18 @@ cc_display_settings_init (CcDisplaySettings *self)
   adw_combo_row_set_expression (ADW_COMBO_ROW (self->refresh_rate_row), expression);
   adw_combo_row_set_model (ADW_COMBO_ROW (self->refresh_rate_row),
                            G_LIST_MODEL (self->refresh_rate_list));
+
+  adw_combo_row_set_expression (self->preferred_refresh_rate_row, expression);
+  adw_combo_row_set_model (self->preferred_refresh_rate_row,
+                           G_LIST_MODEL (self->refresh_rate_list));
+
+  g_object_bind_property_full (self->preferred_refresh_rate_row,
+                               "selected-item",
+                               self->refresh_rate_expander_suffix_label,
+                               "label",
+                               G_BINDING_DEFAULT,
+                               (GBindingTransformFunc) mode_to_refresh_rate_transform_func,
+                               NULL, self, NULL);
 
   expression = gtk_cclosure_expression_new (G_TYPE_STRING,
                                             NULL, 0, NULL,
@@ -890,6 +1125,8 @@ cc_display_settings_set_selected_output (CcDisplaySettings *self,
 {
   self->selected_output = output;
 
+  adw_expander_row_set_expanded (self->refresh_rate_expander_row, FALSE);
+
   cc_display_settings_rebuild_ui (self);
 
   g_object_notify_by_pspec (G_OBJECT (self), props[PROP_SELECTED_OUTPUT]);
@@ -897,12 +1134,12 @@ cc_display_settings_set_selected_output (CcDisplaySettings *self,
 
 void
 cc_display_settings_refresh_layout (CcDisplaySettings *self,
-                                    gboolean           folded)
+                                    gboolean           collapsed)
 {
   gboolean use_combo;
 
-  self->folded = folded;
-  use_combo = self->num_scales > MAX_SCALE_BUTTONS || (self->num_scales > 2 && folded);
+  self->collapsed = collapsed;
+  use_combo = self->num_scales > MAX_SCALE_BUTTONS || (self->num_scales > 2 && collapsed);
 
   gtk_widget_set_visible (self->scale_combo_row, use_combo);
   gtk_widget_set_visible (self->scale_buttons_row, self->num_scales > 1 && !use_combo);
@@ -915,5 +1152,5 @@ cc_display_settings_set_multimonitor (CcDisplaySettings *self,
   gtk_widget_set_visible (self->enabled_listbox, multimonitor);
 
   if (!multimonitor)
-    gtk_switch_set_active (GTK_SWITCH (self->enabled_switch), TRUE);
+    adw_switch_row_set_active (self->enabled_row, TRUE);
 }

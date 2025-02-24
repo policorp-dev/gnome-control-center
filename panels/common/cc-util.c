@@ -114,6 +114,9 @@ cc_util_get_smart_date (GDateTime *date)
         g_autoptr(GDateTime) local = NULL;
         GTimeSpan span;
 
+        if (date == NULL)
+          return NULL;
+
         /* Set today date */
         local = g_date_time_new_now_local ();
         today = g_date_time_new_local (g_date_time_get_year (local),
@@ -135,6 +138,7 @@ cc_util_get_smart_date (GDateTime *date)
             if (g_date_time_get_year (date) == g_date_time_get_year (today))
               {
                 /* Translators: This is a date format string in the style of "Feb 24". */
+                /* xgettext:no-c-format */
                 return g_date_time_format (date, _("%b %e"));
               }
             else
@@ -143,6 +147,23 @@ cc_util_get_smart_date (GDateTime *date)
                 return g_date_time_format (date, _("%b %e, %Y"));
               }
           }
+}
+
+char *
+cc_util_get_smart_date_time (GDateTime *date)
+{
+  g_autofree gchar *date_str = NULL;
+  g_autofree gchar *smart_date = NULL;
+
+  if (date == NULL)
+    return NULL;
+
+  smart_date = cc_util_get_smart_date (date);
+  date_str = g_date_time_format (date, "\%X");
+  /* TRANSLATORS: This is the datetime format in the style of
+     "Aug 1, 10:10:10 PM", "Feb 24, 2013, 10:10:10 PM", "Today, 10:10:10 AM",
+     and "Yesterday, 10:10:10 AM" */
+  return g_strdup_printf (_("%1$s, %2$s"), smart_date, date_str);
 }
 
 /* Copied from src/plugins/properties/bacon-video-widget-properties.c

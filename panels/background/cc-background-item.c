@@ -31,11 +31,11 @@
 
 #include "cc-background-item.h"
 #include "gdesktop-enums-types.h"
+#include "cc-background-enum-types.h"
 
 typedef struct {
         int        width;
         int        height;
-        int        frame;
         int        scale_factor;
         GdkPixbuf *thumbnail;
 } CachedThumbnail;
@@ -61,12 +61,9 @@ struct _CcBackgroundItem
         guint64          modified;
 
         /* internal */
-        GnomeBG         *bg;
         char            *mime_type;
         int              width;
         int              height;
-
-        GnomeBG         *bg_dark;
 
         CachedThumbnail cached_thumbnail;
         CachedThumbnail cached_thumbnail_dark;
@@ -87,36 +84,98 @@ enum {
         PROP_FLAGS,
         PROP_SIZE,
         PROP_NEEDS_DOWNLOAD,
-        PROP_MODIFIED
+        PROP_MODIFIED,
+        N_PROPS
 };
+
+static GParamSpec *props [N_PROPS];
+static GMutex thread_mutex;
+static GQueue thread_queue;
+static GThread *thread;
 
 static void     cc_background_item_finalize       (GObject               *object);
 
 G_DEFINE_TYPE (CcBackgroundItem, cc_background_item, G_TYPE_OBJECT)
 
-static void
-set_bg_properties (CcBackgroundItem *item)
+typedef struct
 {
+  GList link;
+  GTask *task;
+  GTaskThreadFunc func;
+} RunInThread;
+
+static gpointer
+run_in_thread_worker (gpointer data)
+{
+        gboolean exiting = FALSE;
+
+        while (!exiting) {
+                RunInThread *state;
+
+                g_mutex_lock (&thread_mutex);
+                if ((state = g_queue_peek_head (&thread_queue))) {
+                        g_queue_unlink (&thread_queue, &state->link);
+                } else {
+                        exiting = TRUE;
+                        thread = NULL;
+                }
+
+                g_mutex_unlock (&thread_mutex);
+
+                if (state != NULL) {
+                        state->func (state->task,
+                                     g_task_get_source_object (state->task),
+                                     g_task_get_task_data (state->task),
+                                     g_task_get_cancellable (state->task));
+                        g_clear_object (&state->task);
+                        g_free (state);
+                }
+        }
+
+        return NULL;
+}
+
+static void
+run_in_thread (GTask           *task,
+               GTaskThreadFunc  func)
+{
+        RunInThread *state;
+
+        g_assert (G_IS_TASK (task));
+        g_assert (func != NULL);
+
+        state = g_new0 (RunInThread, 1);
+        state->link.data = state;
+        state->task = g_object_ref (task);
+        state->func = func;
+
+        g_mutex_lock (&thread_mutex);
+        g_queue_push_tail_link (&thread_queue, &state->link);
+        if (thread == NULL)
+                thread = g_thread_new ("[cc-background-item]", run_in_thread_worker, NULL);
+        g_mutex_unlock (&thread_mutex);
+}
+
+static GnomeBG *
+item_to_gnome_bg (CcBackgroundItem *item,
+                  gboolean          dark)
+{
+        GnomeBG *bg;
+        char *uri;
+        g_autoptr(GFile) file = NULL;
+        g_autofree gchar *filename = NULL;
         GdkRGBA pcolor = { 0, 0, 0, 0 };
         GdkRGBA scolor = { 0, 0, 0, 0 };
 
-        if (item->uri) {
-		g_autoptr(GFile) file = NULL;
-		g_autofree gchar *filename = NULL;
+        uri = dark ? item->uri_dark: item->uri;
 
-		file = g_file_new_for_commandline_arg (item->uri);
-		filename = g_file_get_path (file);
-		gnome_bg_set_filename (item->bg, filename);
-	}
+        g_return_val_if_fail (uri != NULL, NULL);
 
-        if (item->uri_dark) {
-		g_autoptr(GFile) file = NULL;
-		g_autofree gchar *filename = NULL;
+        bg = gnome_bg_new ();
 
-		file = g_file_new_for_commandline_arg (item->uri_dark);
-		filename = g_file_get_path (file);
-		gnome_bg_set_filename (item->bg_dark, filename);
-	}
+        file = g_file_new_for_commandline_arg (uri);
+        filename = g_file_get_path (file);
+        gnome_bg_set_filename (bg, filename);
 
         if (item->primary_color != NULL) {
                 gdk_rgba_parse (&pcolor, item->primary_color);
@@ -125,27 +184,30 @@ set_bg_properties (CcBackgroundItem *item)
                 gdk_rgba_parse (&scolor, item->secondary_color);
         }
 
-        gnome_bg_set_rgba (item->bg, item->shading, &pcolor, &scolor);
-        gnome_bg_set_rgba (item->bg_dark, item->shading, &pcolor, &scolor);
-        gnome_bg_set_placement (item->bg, item->placement);
-        gnome_bg_set_placement (item->bg_dark, item->placement);
-}
+        gnome_bg_set_rgba (bg, item->shading, &pcolor, &scolor);
+        gnome_bg_set_placement (bg, item->placement);
 
+        return bg;
+}
 
 gboolean
 cc_background_item_changes_with_time (CcBackgroundItem *item)
 {
-        gboolean changes;
+        g_autoptr(GnomeBG) bg = NULL;
+        g_autoptr(GnomeBG) bg_dark = NULL;
+        gboolean changes = FALSE;
 
-	g_return_val_if_fail (CC_IS_BACKGROUND_ITEM (item), FALSE);
+        g_return_val_if_fail (CC_IS_BACKGROUND_ITEM (item), FALSE);
 
-        changes = FALSE;
-        if (item->bg != NULL) {
-                changes = gnome_bg_changes_with_time (item->bg);
+        if (item->uri != NULL) {
+                bg = item_to_gnome_bg (item, FALSE);
+                changes |= gnome_bg_changes_with_time (bg);
         }
-        if (item->bg_dark != NULL) {
-                changes |= gnome_bg_changes_with_time (item->bg_dark);
+        if (item->uri_dark != NULL && !changes) {
+                bg_dark = item_to_gnome_bg (item, TRUE);
+                changes |= gnome_bg_changes_with_time (bg_dark);
         }
+
         return changes;
 }
 
@@ -160,14 +222,20 @@ cc_background_item_has_dark_version (CcBackgroundItem *item)
 static void
 update_size (CcBackgroundItem *item)
 {
+        g_autoptr(GnomeBG) bg = NULL;
+
 	g_clear_pointer (&item->size, g_free);
 
 	if (item->uri == NULL) {
 		item->size = g_strdup ("");
 	} else {
-		if (gnome_bg_has_multiple_sizes (item->bg) || gnome_bg_changes_with_time (item->bg)) {
+                bg = item_to_gnome_bg (item, FALSE);
+		if (gnome_bg_has_multiple_sizes (bg) || gnome_bg_changes_with_time (bg)) {
 			item->size = g_strdup (_("multiple sizes"));
 		} else {
+			gdk_pixbuf_get_file_info (gnome_bg_get_filename (bg),
+						  &item->width,
+						  &item->height);
 			/* translators: 100 × 100px
 			 * Note that this is not an "x", but U+00D7 MULTIPLICATION SIGN */
 			item->size = g_strdup_printf (_("%d × %d"),
@@ -177,118 +245,152 @@ update_size (CcBackgroundItem *item)
 	}
 }
 
-static GdkPixbuf *
-render_at_size (GnomeBG *bg,
-                gint width,
-                gint height)
+typedef struct
 {
-        GdkPixbuf *pixbuf;
+        GnomeDesktopThumbnailFactory *thumbs;
+        GnomeBG                      *bg;
+        GdkRectangle                  monitor_layout;
+        int                           width;
+        int                           height;
+        int                           scale_factor;
+        guint                         dark : 1;
+        guint                         cached_result : 1;
+} GetThumbnailAsync;
 
-        pixbuf = gdk_pixbuf_new (GDK_COLORSPACE_RGB, FALSE, 8, width, height);
-        gnome_bg_draw (bg, pixbuf);
+static void
+get_thumbnail_async_free (gpointer data)
+{
+        GetThumbnailAsync *state = data;
 
-        return pixbuf;
+        g_clear_object (&state->thumbs);
+        g_clear_object (&state->bg);
+        g_free (state);
 }
 
-GdkPixbuf *
-cc_background_item_get_frame_thumbnail (CcBackgroundItem             *item,
+static void
+cc_background_item_get_thumbnail_worker (GTask        *task,
+                                         gpointer      source_object,
+                                         gpointer      task_data,
+                                         GCancellable *cancellable)
+{
+        GetThumbnailAsync *state = task_data;
+        CcBackgroundItem *item = source_object;
+        GdkPixbuf *pixbuf;
+
+        g_assert (G_IS_TASK (task));
+        g_assert (CC_IS_BACKGROUND_ITEM (item));
+        g_assert (!cancellable || G_IS_CANCELLABLE (cancellable));
+        g_assert (state != NULL);
+        g_assert (state->thumbs != NULL);
+
+        pixbuf = gnome_bg_create_thumbnail (state->bg,
+                                            state->thumbs,
+                                            &state->monitor_layout,
+                                            state->scale_factor * state->width,
+                                            state->scale_factor * state->height);
+
+        if (pixbuf != NULL)
+                g_task_return_pointer (task, pixbuf, g_object_unref);
+        else
+                g_task_return_new_error (task,
+                                         G_IO_ERROR,
+                                         G_IO_ERROR_FAILED,
+                                         "Failed to load pixbuf");
+}
+
+void
+cc_background_item_get_thumbnail_async (CcBackgroundItem             *item,
                                         GnomeDesktopThumbnailFactory *thumbs,
                                         int                           width,
                                         int                           height,
                                         int                           scale_factor,
-                                        int                           frame,
-                                        gboolean                      force_size,
-                                        gboolean                      dark)
+                                        gboolean                      dark,
+                                        GCancellable                 *cancellable,
+                                        GAsyncReadyCallback           callback,
+                                        gpointer                      user_data)
 {
-        g_autoptr(GdkPixbuf) pixbuf = NULL;
-        g_autoptr(GdkPixbuf) retval = NULL;
+        g_autoptr(GdkMonitor) monitor = NULL;
+        g_autoptr(GTask) task = NULL;
+        GetThumbnailAsync *state;
         CachedThumbnail *thumbnail;
-        GnomeBG *bg;
+        GListModel *monitors;
+        GdkDisplay *display;
 
-	g_return_val_if_fail (CC_IS_BACKGROUND_ITEM (item), NULL);
-	g_return_val_if_fail (width > 0 && height > 0, NULL);
+        g_return_if_fail (CC_IS_BACKGROUND_ITEM (item));
+        g_return_if_fail (width > 0 && height > 0);
+        g_return_if_fail (thumbs != NULL);
+        g_return_if_fail (!cancellable || G_IS_CANCELLABLE (cancellable));
+
+        task = g_task_new (item, cancellable, callback, user_data);
+        g_task_set_source_tag (task, cc_background_item_get_thumbnail_async);
+
+        state = g_new0 (GetThumbnailAsync, 1);
+        g_task_set_task_data (task, state, get_thumbnail_async_free);
 
         thumbnail = dark ? &item->cached_thumbnail_dark : &item->cached_thumbnail;
-        bg = dark ? item->bg_dark : item->bg;
 
         /* Use the cached thumbnail if the sizes match */
         if (thumbnail->thumbnail &&
             thumbnail->width == width &&
             thumbnail->height == height &&
-            thumbnail->scale_factor == scale_factor &&
-            thumbnail->frame == frame)
-                    return g_object_ref (thumbnail->thumbnail);
-
-        set_bg_properties (item);
-
-        if (force_size) {
-                /* FIXME: this doesn't play nice with slideshow stepping at all,
-                 * because it will always render the current slideshow frame, which
-                 * might not be what we want.
-                 * We're lacking an API to draw a high-res GnomeBG manually choosing
-                 * the slideshow frame though, so we can't do much better than this
-                 * for now.
-                 */
-                pixbuf = render_at_size (bg, width, height);
-        } else {
-                g_autoptr(GdkMonitor) monitor = NULL;
-                GdkDisplay *display;
-                GListModel *monitors;
-                GdkRectangle monitor_layout;
-
-
-                display = gdk_display_get_default ();
-                monitors = gdk_display_get_monitors (display);
-                monitor = g_list_model_get_item (monitors, 0);
-                gdk_monitor_get_geometry (monitor, &monitor_layout);
-
-                if (frame >= 0) {
-                        pixbuf = gnome_bg_create_frame_thumbnail (bg,
-                                                                  thumbs,
-                                                                  &monitor_layout,
-                                                                  width,
-                                                                  height,
-                                                                  frame);
-                } else {
-                        pixbuf = gnome_bg_create_thumbnail (bg,
-                                                            thumbs,
-                                                            &monitor_layout,
-                                                            width,
-                                                            height);
-                }
+            thumbnail->scale_factor == scale_factor) {
+                state->cached_result = TRUE;
+                g_task_return_pointer (task, g_object_ref (thumbnail->thumbnail), g_object_unref);
+                return;
         }
 
-        retval = g_steal_pointer (&pixbuf);
+        display = gdk_display_get_default ();
+        monitors = gdk_display_get_monitors (display);
+        monitor = g_list_model_get_item (monitors, 0);
 
-        gnome_bg_get_image_size (bg,
-                                 thumbs,
-                                 width,
-                                 height,
-                                 &item->width,
-                                 &item->height);
+        state->thumbs = g_object_ref (thumbs);
+        gdk_monitor_get_geometry (monitor, &state->monitor_layout);
+        state->width = width;
+        state->height = height;
+        state->scale_factor = scale_factor;
+        state->dark = !!dark;
+        state->bg = item_to_gnome_bg (item, dark);
 
-        update_size (item);
-
-        /* Cache the new thumbnail */
-        g_set_object (&thumbnail->thumbnail, retval);
-        thumbnail->width = width;
-        thumbnail->height = height;
-        thumbnail->scale_factor = scale_factor;
-        thumbnail->frame = frame;
-
-        return g_steal_pointer (&retval);
+        /* g_task_run_in_thread() will use a threadpool which may jump the
+         * number of parallel workers to around 10. On low-memory systems, that
+         * could cause excessive memory use to the point of paging.
+         *
+         * What we really want is non-blocking more than massive concurrency,
+         * so use a single worker thread but retain GTask usage.
+         */
+        run_in_thread (task, cc_background_item_get_thumbnail_worker);
 }
 
-
 GdkPixbuf *
-cc_background_item_get_thumbnail (CcBackgroundItem             *item,
-                                  GnomeDesktopThumbnailFactory *thumbs,
-                                  int                           width,
-                                  int                           height,
-                                  int                           scale_factor,
-                                  gboolean                      dark)
+cc_background_item_get_thumbnail_finish (CcBackgroundItem  *item,
+                                         GAsyncResult      *result,
+                                         GError           **error)
 {
-        return cc_background_item_get_frame_thumbnail (item, thumbs, width, height, scale_factor, -1, FALSE, dark);
+        GdkPixbuf *pixbuf;
+        GetThumbnailAsync *state;
+        CachedThumbnail *thumbnail;
+
+        g_return_val_if_fail (CC_IS_BACKGROUND_ITEM (item), NULL);
+        g_return_val_if_fail (G_IS_TASK (result), NULL);
+
+        if (!(pixbuf = g_task_propagate_pointer (G_TASK (result), error)))
+                return NULL;
+
+        state = g_task_get_task_data (G_TASK (result));
+
+        if (state->cached_result)
+                return pixbuf;
+
+        thumbnail = state->dark ? &item->cached_thumbnail_dark : &item->cached_thumbnail;
+
+        /* Cache the new thumbnail */
+        if (g_set_object (&thumbnail->thumbnail, pixbuf)) {
+                thumbnail->width = state->width;
+                thumbnail->height = state->height;
+                thumbnail->scale_factor = state->scale_factor;
+        }
+
+        return pixbuf;
 }
 
 static void
@@ -345,13 +447,10 @@ cc_background_item_load (CcBackgroundItem *item,
 
         update_info (item, info);
 
-        if (item->mime_type != NULL
-            && (g_str_has_prefix (item->mime_type, "image/")
-                || strcmp (item->mime_type, "application/xml") == 0)) {
-                set_bg_properties (item);
-        } else {
-		return FALSE;
-        }
+        if (item->mime_type == NULL
+            || !(g_str_has_prefix (item->mime_type, "image/")
+                 || strcmp (item->mime_type, "application/xml") == 0))
+                return FALSE;
 
 	/* FIXME we should handle XML files as well */
         if (item->mime_type != NULL &&
@@ -362,7 +461,6 @@ cc_background_item_load (CcBackgroundItem *item,
 		gdk_pixbuf_get_file_info (filename,
 					  &item->width,
 					  &item->height);
-		update_size (item);
 	}
 
         return TRUE;
@@ -385,6 +483,14 @@ cc_background_item_get_name (CcBackgroundItem *item)
 }
 
 static void
+_add_flag (CcBackgroundItem      *item,
+           CcBackgroundItemFlags  flag)
+{
+        item->flags |= flag;
+        g_object_notify_by_pspec (G_OBJECT (item), props[PROP_FLAGS]);
+}
+
+static void
 _set_uri (CcBackgroundItem *item,
 	  const char       *value)
 {
@@ -396,8 +502,8 @@ _set_uri (CcBackgroundItem *item,
 			g_warning ("URI '%s' is invalid", value);
 		item->uri = g_strdup (value);
 	}
+        _add_flag (item, CC_BACKGROUND_ITEM_HAS_URI);
 }
-
 
 static void
 _set_uri_dark (CcBackgroundItem *item,
@@ -411,6 +517,7 @@ _set_uri_dark (CcBackgroundItem *item,
 			g_warning ("URI '%s' is invalid", value);
 		item->uri_dark = g_strdup (value);
 	}
+        _add_flag (item, CC_BACKGROUND_ITEM_HAS_URI_DARK);
 }
 
 const char *
@@ -434,6 +541,7 @@ _set_placement (CcBackgroundItem        *item,
                 GDesktopBackgroundStyle  value)
 {
         item->placement = value;
+        _add_flag (item, CC_BACKGROUND_ITEM_HAS_PLACEMENT);
 }
 
 static void
@@ -441,6 +549,7 @@ _set_shading (CcBackgroundItem          *item,
               GDesktopBackgroundShading  value)
 {
         item->shading = value;
+        _add_flag (item, CC_BACKGROUND_ITEM_HAS_SHADING);
 }
 
 static void
@@ -449,6 +558,7 @@ _set_primary_color (CcBackgroundItem *item,
 {
         g_free (item->primary_color);
         item->primary_color = g_strdup (value);
+        _add_flag (item, CC_BACKGROUND_ITEM_HAS_PCOLOR);
 }
 
 const char *
@@ -465,6 +575,7 @@ _set_secondary_color (CcBackgroundItem *item,
 {
         g_free (item->secondary_color);
         item->secondary_color = g_strdup (value);
+        _add_flag (item, CC_BACKGROUND_ITEM_HAS_SCOLOR);
 }
 
 const char *
@@ -530,13 +641,6 @@ cc_background_item_get_source_xml (CcBackgroundItem *item)
 	return item->source_xml;
 }
 
-static void
-_set_flags (CcBackgroundItem      *item,
-            CcBackgroundItemFlags  value)
-{
-	item->flags = value;
-}
-
 CcBackgroundItemFlags
 cc_background_item_get_flags (CcBackgroundItem *item)
 {
@@ -549,6 +653,8 @@ const char *
 cc_background_item_get_size (CcBackgroundItem *item)
 {
 	g_return_val_if_fail (CC_IS_BACKGROUND_ITEM (item), NULL);
+
+	update_size (item);
 
 	return item->size;
 }
@@ -624,9 +730,6 @@ cc_background_item_set_property (GObject      *object,
 	case PROP_SOURCE_XML:
 		_set_source_xml (self, g_value_get_string (value));
 		break;
-	case PROP_FLAGS:
-		_set_flags (self, g_value_get_flags (value));
-		break;
 	case PROP_NEEDS_DOWNLOAD:
 		_set_needs_download (self, g_value_get_boolean (value));
 		break;
@@ -684,6 +787,7 @@ cc_background_item_get_property (GObject    *object,
 		g_value_set_flags (value, self->flags);
 		break;
 	case PROP_SIZE:
+		update_size (self);
 		g_value_set_string (value, self->size);
 		break;
 	case PROP_NEEDS_DOWNLOAD:
@@ -722,125 +826,101 @@ cc_background_item_class_init (CcBackgroundItemClass *klass)
         object_class->constructor = cc_background_item_constructor;
         object_class->finalize = cc_background_item_finalize;
 
-        g_object_class_install_property (object_class,
-                                         PROP_NAME,
-                                         g_param_spec_string ("name",
-                                                              "name",
-                                                              "name",
-                                                              NULL,
-                                                              G_PARAM_READWRITE));
-        g_object_class_install_property (object_class,
-                                         PROP_URI,
-                                         g_param_spec_string ("uri",
-                                                              "uri",
-                                                              "uri",
-                                                              NULL,
-                                                              G_PARAM_READWRITE));
-        g_object_class_install_property (object_class,
-                                         PROP_URI_DARK,
-                                         g_param_spec_string ("uri-dark",
-                                                              "uri-dark",
-                                                              "uri-dark",
-                                                              NULL,
-                                                              G_PARAM_READWRITE));
-        g_object_class_install_property (object_class,
-                                         PROP_PLACEMENT,
-					 g_param_spec_enum ("placement",
-							    "placement",
-							    "placement",
-							    G_DESKTOP_TYPE_DESKTOP_BACKGROUND_STYLE,
-							    G_DESKTOP_BACKGROUND_STYLE_SCALED,
-							    G_PARAM_READWRITE));
+        props[PROP_NAME] = g_param_spec_string ("name",
+                                                "name",
+                                                "name",
+                                                NULL,
+                                                G_PARAM_READWRITE);
 
-        g_object_class_install_property (object_class,
-                                         PROP_SHADING,
-                                         g_param_spec_enum ("shading",
-							    "shading",
-							    "shading",
-							    G_DESKTOP_TYPE_DESKTOP_BACKGROUND_SHADING,
-							    G_DESKTOP_BACKGROUND_SHADING_SOLID,
-							    G_PARAM_READWRITE));
-        g_object_class_install_property (object_class,
-                                         PROP_PRIMARY_COLOR,
-                                         g_param_spec_string ("primary-color",
-                                                              "primary-color",
-                                                              "primary-color",
-                                                              "#000000000000",
-                                                              G_PARAM_READWRITE));
-        g_object_class_install_property (object_class,
-                                         PROP_SECONDARY_COLOR,
-                                         g_param_spec_string ("secondary-color",
-                                                              "secondary-color",
-                                                              "secondary-color",
-                                                              "#000000000000",
-                                                              G_PARAM_READWRITE));
+        props[PROP_URI] = g_param_spec_string ("uri",
+                                               "uri",
+                                               "uri",
+                                               NULL,
+                                               G_PARAM_READWRITE);
 
-        g_object_class_install_property (object_class,
-                                         PROP_IS_DELETED,
-                                         g_param_spec_boolean ("is-deleted",
-                                                               NULL,
-                                                               NULL,
-                                                               FALSE,
-                                                               G_PARAM_READWRITE));
+        props[PROP_URI_DARK] = g_param_spec_string ("uri-dark",
+                                                    "uri-dark",
+                                                    "uri-dark",
+                                                    NULL,
+                                                    G_PARAM_READWRITE);
 
-        g_object_class_install_property (object_class,
-                                         PROP_SOURCE_URL,
-                                         g_param_spec_string ("source-url",
-                                                              "source-url",
-                                                              "source-url",
-                                                              NULL,
-                                                              G_PARAM_READWRITE));
+        props[PROP_PLACEMENT] = g_param_spec_enum ("placement",
+                                                   "placement",
+                                                   "placement",
+                                                   G_DESKTOP_TYPE_BACKGROUND_STYLE,
+                                                   G_DESKTOP_BACKGROUND_STYLE_SCALED,
+                                                   G_PARAM_READWRITE);
 
-        g_object_class_install_property (object_class,
-                                         PROP_SOURCE_XML,
-                                         g_param_spec_string ("source-xml",
-                                                              "source-xml",
-                                                              "source-xml",
-                                                              NULL,
-                                                              G_PARAM_READWRITE));
+        props[PROP_SHADING] = g_param_spec_enum ("shading",
+                                                 "shading",
+                                                 "shading",
+                                                 G_DESKTOP_TYPE_BACKGROUND_SHADING,
+                                                 G_DESKTOP_BACKGROUND_SHADING_SOLID,
+                                                 G_PARAM_READWRITE);
 
-	g_object_class_install_property (object_class,
-					 PROP_FLAGS,
-					 g_param_spec_flags ("flags",
-							     "flags",
-							     "flags",
-							     G_DESKTOP_TYPE_BACKGROUND_ITEM_FLAGS,
-							     0,
-							     G_PARAM_READWRITE));
+        props[PROP_PRIMARY_COLOR] = g_param_spec_string ("primary-color",
+                                                         "primary-color",
+                                                         "primary-color",
+                                                         "#000000000000",
+                                                         G_PARAM_READWRITE);
 
-        g_object_class_install_property (object_class,
-                                         PROP_SIZE,
-                                         g_param_spec_string ("size",
-                                                              "size",
-                                                              "size",
-                                                              NULL,
-                                                              G_PARAM_READABLE));
+        props[PROP_SECONDARY_COLOR] = g_param_spec_string ("secondary-color",
+                                                           "secondary-color",
+                                                           "secondary-color",
+                                                           "#000000000000",
+                                                           G_PARAM_READWRITE);
 
-        g_object_class_install_property (object_class,
-                                         PROP_NEEDS_DOWNLOAD,
-                                         g_param_spec_boolean ("needs-download",
-                                                               NULL,
-                                                               NULL,
-                                                               TRUE,
-                                                               G_PARAM_READWRITE));
+        props[PROP_IS_DELETED] = g_param_spec_boolean ("is-deleted",
+                                                       NULL,
+                                                       NULL,
+                                                       FALSE,
+                                                       G_PARAM_READWRITE);
 
-        g_object_class_install_property (object_class,
-                                         PROP_MODIFIED,
-                                         g_param_spec_uint64 ("modified",
-                                                              "modified",
-                                                              NULL,
-                                                              0,
-                                                              G_MAXUINT64,
-                                                              0,
-                                                              G_PARAM_READWRITE));
+        props[PROP_SOURCE_URL] = g_param_spec_string ("source-url",
+                                                      "source-url",
+                                                      "source-url",
+                                                      NULL,
+                                                      G_PARAM_READWRITE);
+
+        props[PROP_SOURCE_XML] = g_param_spec_string ("source-xml",
+                                                      "source-xml",
+                                                      "source-xml",
+                                                      NULL,
+                                                      G_PARAM_READWRITE);
+
+        props[PROP_FLAGS] = g_param_spec_flags ("flags",
+                                                "flags",
+                                                "flags",
+                                                CC_TYPE_BACKGROUND_ITEM_FLAGS,
+                                                0,
+                                                G_PARAM_READABLE);
+
+        props[PROP_SIZE] = g_param_spec_string ("size",
+                                                "size",
+                                                "size",
+                                                NULL,
+                                                G_PARAM_READABLE);
+
+        props[PROP_NEEDS_DOWNLOAD] = g_param_spec_boolean ("needs-download",
+                                                           NULL,
+                                                           NULL,
+                                                           TRUE,
+                                                           G_PARAM_READWRITE);
+
+        props[PROP_MODIFIED] = g_param_spec_uint64 ("modified",
+                                                    "modified",
+                                                    NULL,
+                                                    0,
+                                                    G_MAXUINT64,
+                                                    0,
+                                                    G_PARAM_READWRITE);
+
+        g_object_class_install_properties (object_class, N_PROPS, props);
 }
 
 static void
 cc_background_item_init (CcBackgroundItem *item)
 {
-        item->bg = gnome_bg_new ();
-        item->bg_dark = gnome_bg_new ();
-
         item->shading = G_DESKTOP_BACKGROUND_SHADING_SOLID;
         item->placement = G_DESKTOP_BACKGROUND_STYLE_SCALED;
         item->primary_color = g_strdup ("#000000000000");
@@ -872,9 +952,6 @@ cc_background_item_finalize (GObject *object)
         g_free (item->size);
         g_free (item->source_url);
         g_free (item->source_xml);
-
-        g_clear_object (&item->bg);
-        g_clear_object (&item->bg_dark);
 
         G_OBJECT_CLASS (cc_background_item_parent_class)->finalize (object);
 }
@@ -918,7 +995,7 @@ flags_to_str (CcBackgroundItemFlags flag)
 	GFlagsClass *fclass;
 	GFlagsValue *value;
 
-	fclass = G_FLAGS_CLASS (g_type_class_peek (G_DESKTOP_TYPE_BACKGROUND_ITEM_FLAGS));
+	fclass = G_FLAGS_CLASS (g_type_class_peek (CC_TYPE_BACKGROUND_ITEM_FLAGS));
 	value = g_flags_get_first_value (fclass, flag);
 
 	g_assert (value);
@@ -949,6 +1026,8 @@ cc_background_item_dump (CcBackgroundItem *item)
 
 	g_return_if_fail (CC_IS_BACKGROUND_ITEM (item));
 
+	update_size (item);
+
 	g_debug ("name:\t\t\t%s", item->name);
 	g_debug ("URI:\t\t\t%s", item->uri ? item->uri : "NULL");
 	if (item->size)
@@ -967,8 +1046,8 @@ cc_background_item_dump (CcBackgroundItem *item)
 		g_debug ("pcolor:\t\t\t%s", item->primary_color);
 	if (item->secondary_color)
 		g_debug ("scolor:\t\t\t%s", item->secondary_color);
-	g_debug ("placement:\t\t%s", enum_to_str (G_DESKTOP_TYPE_DESKTOP_BACKGROUND_STYLE, item->placement));
-	g_debug ("shading:\t\t%s", enum_to_str (G_DESKTOP_TYPE_DESKTOP_BACKGROUND_SHADING, item->shading));
+	g_debug ("placement:\t\t%s", enum_to_str (G_DESKTOP_TYPE_BACKGROUND_STYLE, item->placement));
+	g_debug ("shading:\t\t%s", enum_to_str (G_DESKTOP_TYPE_BACKGROUND_SHADING, item->shading));
 	if (item->source_url)
 		g_debug ("source URL:\t\t%s", item->source_url);
 	if (item->source_xml)
@@ -987,24 +1066,17 @@ files_equal (const char *a,
 {
 	g_autoptr(GFile) file1 = NULL;
 	g_autoptr(GFile) file2 = NULL;
-	gboolean retval;
 
-	if (a == NULL &&
-	    b == NULL)
+	if (a == NULL && b == NULL)
 		return TRUE;
 
-	if (a == NULL ||
-	    b == NULL)
+	if (a == NULL || b == NULL)
 		return FALSE;
 
 	file1 = g_file_new_for_commandline_arg (a);
 	file2 = g_file_new_for_commandline_arg (b);
-	if (g_file_equal (file1, file2) == FALSE)
-		retval = FALSE;
-	else
-		retval = TRUE;
 
-	return retval;
+	return g_file_equal (file1, file2);
 }
 
 static gboolean

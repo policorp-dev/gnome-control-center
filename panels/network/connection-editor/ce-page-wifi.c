@@ -31,7 +31,7 @@
 
 struct _CEPageWifi
 {
-        GtkGrid parent;
+        AdwBin parent;
 
         GtkComboBoxText *bssid_combo;
         GtkComboBoxText *cloned_mac_combo;
@@ -44,8 +44,8 @@ struct _CEPageWifi
 
 static void ce_page_iface_init (CEPageInterface *);
 
-G_DEFINE_TYPE_WITH_CODE (CEPageWifi, ce_page_wifi, GTK_TYPE_GRID,
-                         G_IMPLEMENT_INTERFACE (ce_page_get_type (), ce_page_iface_init))
+G_DEFINE_TYPE_WITH_CODE (CEPageWifi, ce_page_wifi, ADW_TYPE_BIN,
+                         G_IMPLEMENT_INTERFACE (CE_TYPE_PAGE, ce_page_iface_init))
 
 static void
 connect_wifi_page (CEPageWifi *self)
@@ -88,7 +88,7 @@ connect_wifi_page (CEPageWifi *self)
         g_signal_connect_object (self->mac_combo, "changed", G_CALLBACK (ce_page_changed), self, G_CONNECT_SWAPPED);
 
         cloned_mac = nm_setting_wireless_get_cloned_mac_address (self->setting);
-        ce_page_setup_cloned_mac_combo (self->cloned_mac_combo, cloned_mac);
+        ce_page_setup_cloned_mac_combo (self->cloned_mac_combo, cloned_mac, TRUE);
         g_signal_connect_object (self->cloned_mac_combo, "changed", G_CALLBACK (ce_page_changed), self, G_CONNECT_SWAPPED);
 }
 
@@ -201,7 +201,7 @@ ce_page_wifi_new (NMConnection     *connection,
 {
         CEPageWifi *self;
 
-        self = CE_PAGE_WIFI (g_object_new (ce_page_wifi_get_type (), NULL));
+        self = g_object_new (CE_TYPE_PAGE_WIFI, NULL);
 
         self->client = client;
         self->setting = nm_connection_get_setting_wireless (connection);

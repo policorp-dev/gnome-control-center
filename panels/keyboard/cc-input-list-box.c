@@ -30,6 +30,7 @@
 #include "cc-input-row.h"
 #include "cc-input-source-ibus.h"
 #include "cc-input-source-xkb.h"
+#include "cc-ui-util.h"
 
 #ifdef HAVE_IBUS
 #include <ibus.h>
@@ -37,17 +38,16 @@
 
 #define GNOME_DESKTOP_INPUT_SOURCES_DIR "org.gnome.desktop.input-sources"
 #define KEY_INPUT_SOURCES        "sources"
+#define KEY_MRU_SOURCES          "mru-sources"
 
 struct _CcInputListBox {
   AdwBin          parent_instance;
 
   GtkListBoxRow   *add_input_row;
   GtkListBox      *listbox;
-  GtkListBoxRow   *no_inputs_row;
 
   GCancellable    *cancellable;
 
-  gboolean     login;
   gboolean     login_auto_apply;
   GPermission *permission;
   GDBusProxy  *localed;
@@ -96,22 +96,21 @@ static void show_input_chooser (CcInputListBox *self);
 static void
 update_ibus_active_sources (CcInputListBox *self)
 {
-  GtkWidget *child;
+  GtkListBoxRow *row;
+  gint i = 0;
 
-  for (child = gtk_widget_get_first_child (GTK_WIDGET (self->listbox));
-       child;
-       child = gtk_widget_get_next_sibling (child)) {
-    CcInputRow *row;
+  while ((row = gtk_list_box_get_row_at_index (self->listbox, i++))) {
+    CcInputRow *input_row;
     CcInputSourceIBus *source;
     IBusEngineDesc *engine_desc;
 
-    if (!CC_IS_INPUT_ROW (child))
+    if (!CC_IS_INPUT_ROW (row))
       continue;
-    row = CC_INPUT_ROW (child);
+    input_row = CC_INPUT_ROW (row);
 
-    if (!CC_IS_INPUT_SOURCE_IBUS (cc_input_row_get_source (row)))
+    if (!CC_IS_INPUT_SOURCE_IBUS (cc_input_row_get_source (input_row)))
       continue;
-    source = CC_INPUT_SOURCE_IBUS (cc_input_row_get_source (row));
+    source = CC_INPUT_SOURCE_IBUS (cc_input_row_get_source (input_row));
 
     engine_desc = g_hash_table_lookup (self->ibus_engines, cc_input_source_ibus_get_engine_name (source));
     if (engine_desc != NULL)
@@ -182,23 +181,6 @@ maybe_start_ibus (void)
 
 #endif
 
-static gboolean
-keynav_failed_cb (CcInputListBox   *self,
-                  GtkDirectionType  direction,
-                  GtkWidget        *list)
-{
-  GtkWidget *toplevel = GTK_WIDGET (gtk_widget_get_root (GTK_WIDGET (self)));
-
-  if (!toplevel)
-    return FALSE;
-
-  if (direction != GTK_DIR_UP && direction != GTK_DIR_DOWN)
-    return FALSE;
-
-  return gtk_widget_child_focus (toplevel, direction == GTK_DIR_UP ?
-                                 GTK_DIR_TAB_BACKWARD : GTK_DIR_TAB_FORWARD);
-}
-
 static void
 row_settings_cb (CcInputListBox *self,
                  CcInputRow    *row)
@@ -225,30 +207,8 @@ row_settings_cb (CcInputListBox *self,
     g_warning ("Failed to launch input source setup: %s", error->message);
 }
 
-static void
-row_layout_cb (CcInputListBox *self,
-               CcInputRow    *row)
-{
-  CcInputSource *source;
-  const gchar *layout, *layout_variant;
-  g_autofree gchar *commandline = NULL;
-
-  source = cc_input_row_get_source (row);
-
-  layout = cc_input_source_get_layout (source);
-  layout_variant = cc_input_source_get_layout_variant (source);
-
-  if (layout_variant && layout_variant[0])
-    commandline = g_strdup_printf ("gkbd-keyboard-display -l \"%s\t%s\"",
-				   layout, layout_variant);
-  else
-    commandline = g_strdup_printf ("gkbd-keyboard-display -l %s",
-				   layout);
-
-  g_spawn_command_line_async (commandline, NULL);
-}
-
 static void move_input (CcInputListBox *self, CcInputRow *source, CcInputRow *dest);
+static void update_input_rows (CcInputListBox *self);
 
 static void
 row_moved_cb (CcInputListBox *self,
@@ -256,6 +216,7 @@ row_moved_cb (CcInputListBox *self,
               CcInputRow    *row)
 {
   move_input (self, row, dest_row);
+  update_input_rows (self);
 }
 
 static void remove_input (CcInputListBox *self, CcInputRow *row);
@@ -270,25 +231,26 @@ row_removed_cb (CcInputListBox *self,
 static void
 update_input_rows (CcInputListBox *self)
 {
-  GtkWidget *child;
+  GtkListBoxRow *row;
   guint n_input_rows = 0;
+  gint i = 0;
 
-  child = gtk_widget_get_first_child (GTK_WIDGET (self->listbox));
-  while ((child = gtk_widget_get_next_sibling (child)) != NULL)
-    if (CC_IS_INPUT_ROW (child))
+  while ((row = gtk_list_box_get_row_at_index (self->listbox, i++)))
+    if (CC_IS_INPUT_ROW (row))
       n_input_rows++;
 
-  for (child = gtk_widget_get_first_child (GTK_WIDGET (self->listbox));
-       child;
-       child = gtk_widget_get_next_sibling (child)) {
-    CcInputRow *row;
+  for (i = 0; (row = gtk_list_box_get_row_at_index (self->listbox, i)); i++) {
+    CcInputRow *input_row;
 
-    if (!CC_IS_INPUT_ROW (child))
+    if (!CC_IS_INPUT_ROW (row))
       continue;
-    row = CC_INPUT_ROW (child);
+    input_row = CC_INPUT_ROW (row);
 
-    cc_input_row_set_removable (row, n_input_rows > 1);
-    cc_input_row_set_draggable (row, n_input_rows > 1);
+    cc_input_row_set_removable (input_row, n_input_rows > 1);
+    cc_input_row_set_draggable (input_row, n_input_rows > 1);
+
+    gtk_widget_action_set_enabled (GTK_WIDGET (row), "row.move-up", i > 0);
+    gtk_widget_action_set_enabled (GTK_WIDGET (row), "row.move-down", i < (n_input_rows - 1));
   }
 }
 
@@ -297,12 +259,9 @@ add_input_row (CcInputListBox *self, CcInputSource *source)
 {
   CcInputRow *row;
 
-  gtk_widget_set_visible (GTK_WIDGET (self->no_inputs_row), FALSE);
-
   row = cc_input_row_new (source);
-  gtk_widget_show (GTK_WIDGET (row));
   g_signal_connect_object (row, "show-settings", G_CALLBACK (row_settings_cb), self, G_CONNECT_SWAPPED);
-  g_signal_connect_object (row, "show-layout", G_CALLBACK (row_layout_cb), self, G_CONNECT_SWAPPED);
+  g_signal_connect_swapped (row, "show-layout", G_CALLBACK (cc_input_source_launch_previewer), source);
   g_signal_connect_object (row, "move-row", G_CALLBACK (row_moved_cb), self, G_CONNECT_SWAPPED);
   g_signal_connect_object (row, "remove-row", G_CALLBACK (row_removed_cb), self, G_CONNECT_SWAPPED);
   gtk_list_box_insert (self->listbox, GTK_WIDGET (row), gtk_list_box_row_get_index (self->add_input_row));
@@ -315,11 +274,6 @@ add_input_sources (CcInputListBox *self,
 {
   GVariantIter iter;
   const gchar *type, *id;
-
-  if (g_variant_n_children (sources) < 1) {
-    gtk_widget_set_visible (GTK_WIDGET (self->no_inputs_row), TRUE);
-    return;
-  }
 
   g_variant_iter_init (&iter, sources);
   while (g_variant_iter_next (&iter, "(&s&s)", &type, &id)) {
@@ -356,35 +310,32 @@ add_input_sources_from_settings (CcInputListBox *self)
 static void
 clear_input_sources (CcInputListBox *self)
 {
-  GtkWidget *child;
+  GtkListBoxRow *row;
+  gint i = 0;
 
-  child = gtk_widget_get_first_child (GTK_WIDGET (self->listbox));
-  while (child) {
-    GtkWidget *next = gtk_widget_get_next_sibling (child);
-
-    if (CC_IS_INPUT_ROW (child))
-      gtk_list_box_remove (self->listbox, GTK_WIDGET (child));
-
-    child = next;
-  }
+  /* Remove all rows, skipping over non CcInputRows */
+  while ((row = gtk_list_box_get_row_at_index (self->listbox, i)))
+    if (CC_IS_INPUT_ROW (row))
+      gtk_list_box_remove (self->listbox, GTK_WIDGET (row));
+    else
+      i++;
 }
 
 static CcInputRow *
 get_row_by_source (CcInputListBox *self, CcInputSource *source)
 {
-  GtkWidget *child;
+  GtkListBoxRow *row;
+  gint i = 0;
 
-  for (child = gtk_widget_get_first_child (GTK_WIDGET (self->listbox));
-       child;
-       child = gtk_widget_get_next_sibling (child)) {
-    CcInputRow *row;
+  while ((row = gtk_list_box_get_row_at_index (self->listbox, i++))) {
+    CcInputRow *input_row;
 
-    if (!CC_IS_INPUT_ROW (child))
+    if (!CC_IS_INPUT_ROW (row))
       continue;
-    row = CC_INPUT_ROW (child);
+    input_row = CC_INPUT_ROW (row);
 
-    if (cc_input_source_matches (source, cc_input_row_get_source (row)))
-      return row;
+    if (cc_input_source_matches (source, cc_input_row_get_source (input_row)))
+      return input_row;
   }
 
   return NULL;
@@ -413,20 +364,21 @@ static void
 set_input_settings (CcInputListBox *self)
 {
   GVariantBuilder builder;
-  GtkWidget *child;
+  GtkListBoxRow *row;
+  GVariant *value;
+  GVariant *previous_value = g_settings_get_value (self->input_settings, KEY_INPUT_SOURCES);
+  gint i = 0;
 
   g_variant_builder_init (&builder, G_VARIANT_TYPE ("a(ss)"));
 
-  for (child = gtk_widget_get_first_child (GTK_WIDGET (self->listbox));
-       child;
-       child = gtk_widget_get_next_sibling (child)) {
-    CcInputRow *row;
+  while ((row = gtk_list_box_get_row_at_index (self->listbox, i++))) {
+    CcInputRow *input_row;
     CcInputSource *source;
 
-    if (!CC_IS_INPUT_ROW (child))
+    if (!CC_IS_INPUT_ROW (row))
       continue;
-    row = CC_INPUT_ROW (child);
-    source = cc_input_row_get_source (row);
+    input_row = CC_INPUT_ROW (row);
+    source = cc_input_row_get_source (input_row);
 
     if (CC_IS_INPUT_SOURCE_XKB (source)) {
       g_autofree gchar *id = cc_input_source_xkb_get_id (CC_INPUT_SOURCE_XKB (source));
@@ -437,7 +389,24 @@ set_input_settings (CcInputListBox *self)
     }
   }
 
-  g_settings_set_value (self->input_settings, KEY_INPUT_SOURCES, g_variant_builder_end (&builder));
+  value = g_variant_ref_sink (g_variant_builder_end (&builder));
+  g_settings_set_value (self->input_settings, KEY_INPUT_SOURCES, value);
+
+  /* We need to make sure it's always possible to compute the current input
+   * source from the settings, e.g. so distro installers can distinguish between
+   * configured input sources vs. current input source. Writing the sources
+   * setting alone is insufficient. If the mru-sources setting has never been
+   * written, then the user has never changed input sources, and we can set
+   * mru-sources to the previous value of the sources setting to indicate that
+   * the first previously-configured input source is the current input source.
+   * If mru-sources has been written, then the user has changed input sources
+   * and we don't need to do anything extra.
+   */
+  if (g_settings_get_user_value (self->input_settings, KEY_MRU_SOURCES) == NULL)
+    g_settings_set_value (self->input_settings, KEY_MRU_SOURCES, previous_value);
+
+  g_variant_unref (value);
+  g_variant_unref (previous_value);
 }
 
 static void set_localed_input (CcInputListBox *self);
@@ -445,31 +414,21 @@ static void set_localed_input (CcInputListBox *self);
 static void
 update_input (CcInputListBox *self)
 {
-  if (self->login) {
+  set_input_settings (self);
+  if (self->login_auto_apply)
     set_localed_input (self);
-  } else {
-    set_input_settings (self);
-    if (self->login_auto_apply)
-      set_localed_input (self);
-  }
 }
 
 static void
-on_chooser_response_cb (GtkDialog      *dialog,
-                        gint            response,
-                        CcInputListBox *self)
+on_chooser_response_cb (CcInputListBox *self,
+                        CcInputSource  *source)
 {
-
-  if (response == GTK_RESPONSE_OK) {
-    CcInputSource *source;
-
-    source = cc_input_chooser_get_source (CC_INPUT_CHOOSER (dialog));
+  if (source) {
     if (source != NULL && get_row_by_source (self, source) == NULL) {
       add_input_row (self, source);
       update_input (self);
     }
   }
-  gtk_window_destroy (GTK_WINDOW (dialog));
 }
 
 static void
@@ -477,18 +436,15 @@ show_input_chooser (CcInputListBox *self)
 {
   CcInputChooser *chooser;
 
-  chooser = cc_input_chooser_new (self->login,
-				  self->xkb_info,
+  chooser = cc_input_chooser_new (self->xkb_info,
 #ifdef HAVE_IBUS
 				  self->ibus_engines
 #else
 				  NULL
 #endif
 				  );
-  gtk_window_set_transient_for (GTK_WINDOW (chooser),
-                                GTK_WINDOW (gtk_widget_get_native (GTK_WIDGET (self))));
-  g_signal_connect (chooser, "response", G_CALLBACK (on_chooser_response_cb), self);
-  gtk_window_present (GTK_WINDOW (chooser));
+  g_signal_connect_swapped (chooser, "source-selected", G_CALLBACK (on_chooser_response_cb), self);
+  adw_dialog_present (ADW_DIALOG (chooser), GTK_WIDGET (self));
 }
 
 // Duplicated from cc-region-panel.c
@@ -517,7 +473,7 @@ add_input_permission_cb (GObject *source, GAsyncResult *res, gpointer user_data)
 static void
 add_input (CcInputListBox *self)
 {
-  if (!self->login) {
+  if (!self->login_auto_apply) {
     show_input_chooser (self);
   } else if (g_permission_get_allowed (self->permission)) {
     show_input_chooser (self);
@@ -529,39 +485,13 @@ add_input (CcInputListBox *self)
   }
 }
 
-static GtkWidget *
-find_sibling (GtkWidget *child)
-{
-  GtkWidget *sibling;
-
-  for (sibling = gtk_widget_get_next_sibling (child);
-       sibling;
-       sibling = gtk_widget_get_next_sibling (child)) {
-    if (gtk_widget_get_visible (sibling) && gtk_widget_get_child_visible (sibling))
-      return sibling;
-  }
-
-  for (sibling = gtk_widget_get_prev_sibling (child);
-       sibling;
-       sibling = gtk_widget_get_prev_sibling (child)) {
-    if (gtk_widget_get_visible (sibling) && gtk_widget_get_child_visible (sibling))
-      return sibling;
-  }
-
-  return NULL;
-}
-
 static void
 do_remove_input (CcInputListBox *self, CcInputRow *row)
 {
-        GtkWidget *sibling;
+  gtk_list_box_remove (self->listbox, GTK_WIDGET (row));
 
-        sibling = find_sibling (GTK_WIDGET (row));
-        gtk_list_box_remove (self->listbox, GTK_WIDGET (row));
-        gtk_list_box_select_row (self->listbox, GTK_LIST_BOX_ROW (sibling));
-
-        update_input (self);
-        update_input_rows (self);
+  update_input (self);
+  update_input_rows (self);
 }
 
 static void
@@ -575,7 +505,7 @@ remove_input_permission_cb (GObject *source, GAsyncResult *res, gpointer user_da
 static void
 remove_input (CcInputListBox *self, CcInputRow *row)
 {
-  if (!self->login) {
+  if (!self->login_auto_apply) {
     do_remove_input (self, row);
   } else if (g_permission_get_allowed (self->permission)) {
     do_remove_input (self, row);
@@ -615,7 +545,7 @@ move_input (CcInputListBox *self,
             CcInputRow    *source,
             CcInputRow    *dest)
 {
-  if (!self->login) {
+  if (!self->login_auto_apply) {
     do_move_input (self, source, dest);
   } else if (g_permission_get_allowed (self->permission)) {
     do_move_input (self, source, dest);
@@ -635,6 +565,8 @@ input_row_activated_cb (CcInputListBox *self, GtkListBoxRow *row)
   }
 }
 
+/* FIXME: We need to properly handle localed sources, see e.g.
+          https://gitlab.gnome.org/GNOME/gnome-shell/-/issues/7761#note_2159232
 static void
 add_input_sources_from_localed (CcInputListBox *self)
 {
@@ -673,34 +605,33 @@ add_input_sources_from_localed (CcInputListBox *self)
     g_autoptr(CcInputSourceXkb) source = cc_input_source_xkb_new (self->xkb_info, layouts[i], variant);
     add_input_row (self, CC_INPUT_SOURCE (source));
   }
-  gtk_widget_set_visible (GTK_WIDGET (self->no_inputs_row), n == 0);
 }
+*/
 
 static void
 set_localed_input (CcInputListBox *self)
 {
   g_autoptr(GString) layouts = NULL;
   g_autoptr(GString) variants = NULL;
-  GtkWidget *child;
+  GtkListBoxRow *row;
+  gint i = 0;
 
   layouts = g_string_new ("");
   variants = g_string_new ("");
 
-  for (child = gtk_widget_get_first_child (GTK_WIDGET (self->listbox));
-       child;
-       child = gtk_widget_get_next_sibling (child)) {
-    CcInputRow *row;
+  while ((row = gtk_list_box_get_row_at_index (self->listbox, i++))) {
+    CcInputRow *input_row;
     CcInputSourceXkb *source;
     g_autofree gchar *id = NULL;
     const gchar *l, *v;
 
-    if (!CC_IS_INPUT_ROW (child))
+    if (!CC_IS_INPUT_ROW (row))
       continue;
-    row = CC_INPUT_ROW (child);
+    input_row = CC_INPUT_ROW (row);
 
-    if (!CC_IS_INPUT_SOURCE_XKB (cc_input_row_get_source (row)))
+    if (!CC_IS_INPUT_SOURCE_XKB (cc_input_row_get_source (input_row)))
       continue;
-    source = CC_INPUT_SOURCE_XKB (cc_input_row_get_source (row));
+    source = CC_INPUT_SOURCE_XKB (cc_input_row_get_source (input_row));
 
     id = cc_input_source_xkb_get_id (source);
     if (gnome_xkb_info_get_layout_info (self->xkb_info, id, NULL, NULL, &l, &v)) {
@@ -749,10 +680,9 @@ cc_input_list_box_class_init (CcInputListBoxClass *klass)
 
   gtk_widget_class_bind_template_child (widget_class, CcInputListBox, add_input_row);
   gtk_widget_class_bind_template_child (widget_class, CcInputListBox, listbox);
-  gtk_widget_class_bind_template_child (widget_class, CcInputListBox, no_inputs_row);
 
   gtk_widget_class_bind_template_callback (widget_class, input_row_activated_cb);
-  gtk_widget_class_bind_template_callback (widget_class, keynav_failed_cb);
+  gtk_widget_class_bind_template_callback (widget_class, cc_util_keynav_propagate_vertical);
 }
 
 static void
@@ -760,7 +690,6 @@ cc_input_list_box_init (CcInputListBox *self)
 {
   gtk_widget_init_template (GTK_WIDGET (self));
 
-  self->login = FALSE;
   self->login_auto_apply = FALSE;
   self->localed = NULL;
   self->permission = NULL;
@@ -789,17 +718,6 @@ cc_input_list_box_init (CcInputListBox *self)
                            G_CALLBACK (input_sources_changed), self, G_CONNECT_SWAPPED);
 
   add_input_sources_from_settings (self);
-}
-
-void
-cc_input_list_box_set_login (CcInputListBox *self, gboolean login)
-{
-  self->login = login;
-  clear_input_sources (self);
-  if (login)
-    add_input_sources_from_localed (self);
-  else
-    add_input_sources_from_settings (self);
 }
 
 void

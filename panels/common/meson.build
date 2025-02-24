@@ -2,41 +2,18 @@ common_inc = include_directories('.')
 
 common_sources = []
 
-enums = 'gsd-common-enums'
-enums_header = files('gsd-device-manager.h')
-
-common_sources += gnome.mkenums(
-  enums + '.h',
-  sources: enums_header,
-  fhead: '#pragma once\n\n#include <glib-object.h>\n\nG_BEGIN_DECLS\n',
-  fprod: '/* enumerations from "@filename@" */\n',
-  vhead: 'GType @enum_name@_get_type (void) G_GNUC_CONST;\n#define GSD_TYPE_@ENUMSHORT@ (@enum_name@_get_type())\n',
-  ftail: 'G_END_DECLS\n'
+common_sources += gnome.mkenums_simple(
+  'gsd-common-enums',
+  sources: files('gsd-device-manager.h')
 )
 
-common_sources += gnome.mkenums(
-  enums + '.c',
-  sources: enums_header,
-  fhead: '#include "gsd-device-manager.h"\n#include "gsd-common-enums.h"\n',
-  fprod: '\n/* enumerations from "@filename@" */',
-  vhead: 'GType\n@enum_name@_get_type (void)\n{\n  static GType etype = 0;\n  if (etype == 0) {\n    static const G@Type@Value values[] = {',
-  vprod: '      { @VALUENAME@, "@VALUENAME@", "@valuenick@" },',
-  vtail: '      { 0, NULL, NULL }\n    };\n    etype = g_@type@_register_static ("@EnumName@", values);\n  }\n  return etype;\n}\n'
-)
-
-resource_data = files(
-  'cc-language-chooser.ui',
-  'cc-language-row.ui',
-  'cc-list-row.ui',
-  'cc-time-editor.ui',
-  'cc-permission-infobar.ui',
-)
+common_sources += gnome.mkenums_simple('cc-number-row-enums', sources: files('cc-number-row.h'))
+common_sources += gnome.mkenums_simple('cc-timelike-editor-enums', sources: files('cc-timelike-editor.h'))
 
 common_sources += gnome.compile_resources(
   'cc-common-resources',
   'common.gresource.xml',
   c_name: 'cc_common',
-  dependencies: resource_data,
   export: true
 )
 
@@ -46,8 +23,10 @@ generates_sources_dep = declare_dependency(
 
 sources = files(
   'cc-hostname-entry.c',
-  'cc-time-entry.c',
-  'hostname-helper.c',
+  'cc-number-row.c',
+  'cc-timelike-entry.c',
+  'cc-util.c',
+  'hostname-helper.c'
 )
 
 libwidgets = static_library(
@@ -63,12 +42,25 @@ libwidgets_dep = declare_dependency(
 
 sources = common_sources + files(
   'cc-common-language.c',
+  'cc-duration-editor.c',
+  'cc-duration-row.c',
+  'cc-hostname.c',
+  'cc-illustrated-row.c',
   'cc-language-chooser.c',
   'cc-language-row.c',
   'cc-list-row.c',
+  'cc-list-row-info-button.c',
+  'cc-mask-paintable.c',
   'cc-time-editor.c',
+  'cc-timelike-editor.c',
+  'cc-timelike-editor-layout.c',
   'cc-permission-infobar.c',
-  'cc-util.c'
+  'cc-split-row.c',
+  'cc-texture-utils.c',
+  'cc-content-row.c',
+  'cc-ui-util.c',
+  'cc-util.c',
+  'cc-scaler.c'
 )
 
 deps = common_deps + [
@@ -123,4 +115,3 @@ configure_file(
   configuration: polkit_conf,
   install_dir: join_paths(control_center_datadir, 'polkit-1', 'rules.d')
 )
-

@@ -69,7 +69,17 @@ struct _CcPrintersPanel
 {
   CcPanel parent_instance;
 
-  GtkBuilder *builder;
+  GtkListBox          *content;
+  GtkStack            *main_stack;
+  CcPermissionInfobar *permission_infobar;
+  GtkWidget           *printer_add_button;
+  GtkWidget           *printer_add_button_empty;
+  GtkScrolledWindow   *scrolled_window;
+  GtkSearchBar        *search_bar;
+  GtkWidget           *search_button;
+  GtkEditable         *search_entry;
+  AdwToastOverlay     *toast_overlay;
+  AdwToast            *toast;
 
   PpCups *cups;
 
@@ -80,7 +90,6 @@ struct _CcPrintersPanel
   gboolean is_authorized;
 
   GSettings *lockdown_settings;
-  CcPermissionInfobar *permission_infobar;
 
   PpNewPrinterDialog   *pp_new_printer_dialog;
 
@@ -92,7 +101,6 @@ struct _CcPrintersPanel
   guint            dbus_subscription_id;
   guint            remove_printer_timeout_id;
 
-  GtkRevealer  *notification;
   PPDList      *all_ppds_list;
 
   gchar    *new_printer_name;
@@ -108,6 +116,7 @@ struct _CcPrintersPanel
   GVariant   *action;
 
   GtkSizeGroup *size_group;
+  gboolean      compact;
 };
 
 CC_PANEL_REGISTER (CcPrintersPanel, cc_printers_panel)
@@ -120,7 +129,8 @@ typedef struct
 
 enum {
   PROP_0,
-  PROP_PARAMETERS
+  PROP_PARAMETERS,
+  PROP_COMPACT,
 };
 
 static void actualize_printers_list (CcPrintersPanel *self);
@@ -185,8 +195,14 @@ cc_printers_panel_get_property (GObject    *object,
                                GValue     *value,
                                GParamSpec *pspec)
 {
+  CcPrintersPanel *self = CC_PRINTERS_PANEL (object);
+
   switch (property_id)
     {
+      case PROP_COMPACT:
+        g_value_set_boolean (value, self->compact);
+        break;
+
       default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID (object, property_id, pspec);
     }
@@ -220,6 +236,10 @@ cc_printers_panel_set_property (GObject      *object,
           }
         break;
 
+      case PROP_COMPACT:
+        self->compact = g_value_get_boolean (value);
+        break;
+
       default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID (object, property_id, pspec);
     }
@@ -229,17 +249,10 @@ static void
 cc_printers_panel_constructed (GObject *object)
 {
   CcPrintersPanel *self = CC_PRINTERS_PANEL (object);
-  GtkWidget *widget;
-  CcShell *shell;
 
   G_OBJECT_CLASS (cc_printers_panel_parent_class)->constructed (object);
 
-  shell = cc_panel_get_shell (CC_PANEL (self));
-
-  widget = (GtkWidget*)
-    gtk_builder_get_object (self->builder, "search-bar");
-  gtk_search_bar_set_key_capture_widget (GTK_SEARCH_BAR (widget),
-                                         GTK_WIDGET (shell));
+  gtk_search_bar_connect_entry (self->search_bar, self->search_entry);
 }
 
 static void
@@ -287,17 +300,13 @@ cc_printers_panel_dispose (GObject *object)
   if (self->deleted_printer_name != NULL)
     {
       g_autoptr(PpPrinter) printer = pp_printer_new (self->deleted_printer_name);
-      pp_printer_delete_async (printer,
-                               NULL,
-                               printer_removed_cb,
-                               NULL);
+      pp_printer_delete_sync (printer, NULL, NULL);
     }
 
   g_clear_object (&self->cups);
   g_clear_pointer (&self->new_printer_name, g_free);
   g_clear_pointer (&self->renamed_printer_name, g_free);
   g_clear_pointer (&self->old_printer_name, g_free);
-  g_clear_object (&self->builder);
   g_clear_object (&self->lockdown_settings);
   g_clear_object (&self->permission);
   g_clear_handle_id (&self->cups_status_check_id, g_source_remove);
@@ -320,22 +329,6 @@ static const char *
 cc_printers_panel_get_help_uri (CcPanel *panel)
 {
   return "help:gnome-help/printing";
-}
-
-static void
-cc_printers_panel_class_init (CcPrintersPanelClass *klass)
-{
-  GObjectClass *object_class = G_OBJECT_CLASS (klass);
-  CcPanelClass *panel_class = CC_PANEL_CLASS (klass);
-
-  object_class->get_property = cc_printers_panel_get_property;
-  object_class->set_property = cc_printers_panel_set_property;
-  object_class->constructed = cc_printers_panel_constructed;
-  object_class->dispose = cc_printers_panel_dispose;
-
-  panel_class->get_help_uri = cc_printers_panel_get_help_uri;
-
-  g_object_class_override_property (object_class, PROP_PARAMETERS, "parameters");
 }
 
 static void
@@ -590,10 +583,7 @@ detach_from_cups_notifier (gpointer data)
 
   self->subscription_id = 0;
 
-  if (self->subscription_renewal_id != 0) {
-    g_source_remove (self->subscription_renewal_id);
-    self->subscription_renewal_id = 0;
-  }
+  g_clear_handle_id (&self->subscription_renewal_id, g_source_remove);
 
   g_clear_object (&self->cups_proxy);
 }
@@ -612,22 +602,14 @@ free_dests (CcPrintersPanel *self)
 static void
 on_printer_deletion_undone (CcPrintersPanel *self)
 {
-  GtkWidget *widget;
-
-  gtk_revealer_set_reveal_child (self->notification, FALSE);
-
   g_clear_pointer (&self->deleted_printer_name, g_free);
 
-  widget = (GtkWidget*) gtk_builder_get_object (self->builder, "content");
-  gtk_list_box_invalidate_filter (GTK_LIST_BOX (widget));
+  gtk_list_box_invalidate_filter (self->content);
 
   g_clear_handle_id (&self->remove_printer_timeout_id, g_source_remove);
 
   if (self->num_dests > 0)
-    {
-      widget = (GtkWidget *) gtk_builder_get_object (self->builder, "main-vbox");
-      gtk_stack_set_visible_child_name (GTK_STACK (widget), "printers-list");
-    }
+    gtk_stack_set_visible_child_name (self->main_stack, "printers-list");
 }
 
 static void
@@ -658,7 +640,10 @@ on_notification_dismissed (CcPrintersPanel *self)
       self->deleted_printer_name = NULL;
     }
 
-  gtk_revealer_set_reveal_child (self->notification, FALSE);
+  if (self->toast)
+    adw_toast_dismiss (self->toast);
+
+  self->toast = NULL;
 }
 
 static gboolean
@@ -675,25 +660,32 @@ static void
 on_printer_deleted (CcPrintersPanel *self,
                     PpPrinterEntry  *printer_entry)
 {
-  GtkLabel         *label;
   g_autofree gchar *notification_message = NULL;
-  GtkWidget        *widget;
 
   on_notification_dismissed (self);
+
+  if (!self->toast)
+    {
+      self->toast = adw_toast_new ("");
+
+      adw_toast_overlay_add_toast (self->toast_overlay, self->toast);
+      adw_toast_set_button_label (self->toast, _("_Undo"));
+      adw_toast_set_timeout (self->toast, 10);
+
+      g_signal_connect_swapped (self->toast, "button-clicked",
+                                G_CALLBACK (on_printer_deletion_undone), self);
+      g_signal_connect_swapped (self->toast, "dismissed",
+                                G_CALLBACK (on_notification_dismissed), self);
+    }
 
   /* Translators: %s is the printer name */
   notification_message = g_strdup_printf (_("Printer “%s” has been deleted"),
                                           pp_printer_entry_get_name (printer_entry));
-  label = (GtkLabel*)
-    gtk_builder_get_object (self->builder, "notification-label");
-  gtk_label_set_label (label, notification_message);
 
+  adw_toast_set_title (self->toast, notification_message);
   self->deleted_printer_name = g_strdup (pp_printer_entry_get_name (printer_entry));
 
-  widget = (GtkWidget*) gtk_builder_get_object (self->builder, "content");
-  gtk_list_box_invalidate_filter (GTK_LIST_BOX (widget));
-
-  gtk_revealer_set_reveal_child (self->notification, TRUE);
+  gtk_list_box_invalidate_filter (self->content);
 
   self->remove_printer_timeout_id = g_timeout_add_seconds (10, G_SOURCE_FUNC (on_remove_printer_timeout), self);
 
@@ -721,13 +713,9 @@ add_printer_entry (CcPrintersPanel *self,
                    cups_dest_t      printer)
 {
   PpPrinterEntry         *printer_entry;
-  GtkWidget              *content;
   GSList                 *widgets, *l;
 
-  content = (GtkWidget*) gtk_builder_get_object (self->builder, "content");
-
   printer_entry = pp_printer_entry_new (printer, self->is_authorized);
-  gtk_widget_show (GTK_WIDGET (printer_entry));
 
   widgets = pp_printer_entry_get_size_group_widgets (printer_entry);
   for (l = widgets; l != NULL; l = l->next)
@@ -750,7 +738,11 @@ add_printer_entry (CcPrintersPanel *self,
                            self,
                            G_CONNECT_SWAPPED);
 
-  gtk_list_box_insert (GTK_LIST_BOX (content), GTK_WIDGET (printer_entry), -1);
+  g_object_bind_property (self, "compact",
+                          printer_entry, "compact",
+                          G_BINDING_SYNC_CREATE);
+
+  gtk_list_box_insert (self->content, GTK_WIDGET (printer_entry), -1);
 
   g_hash_table_insert (self->printer_entries, g_strdup (printer.name), printer_entry);
 }
@@ -761,16 +753,14 @@ set_current_page (GObject      *source_object,
                   gpointer      user_data)
 {
   CcPrintersPanel        *self = (CcPrintersPanel *) user_data;
-  GtkWidget              *widget;
   gboolean               success;
 
   success = pp_cups_connection_test_finish (PP_CUPS (source_object), result, NULL);
 
-  widget = (GtkWidget*) gtk_builder_get_object (self->builder, "main-vbox");
   if (success)
-    gtk_stack_set_visible_child_name (GTK_STACK (widget), "empty-state");
+    gtk_stack_set_visible_child_name (self->main_stack, "empty-state");
   else
-    gtk_stack_set_visible_child_name (GTK_STACK (widget), "no-cups-page");
+    gtk_stack_set_visible_child_name (self->main_stack, "no-cups-page");
 
   update_sensitivity (user_data);
 }
@@ -803,7 +793,6 @@ actualize_printers_list_cb (GObject      *source_object,
                             gpointer      user_data)
 {
   CcPrintersPanel        *self = (CcPrintersPanel*) user_data;
-  GtkWidget              *widget;
   PpCupsDests            *cups_dests;
   GtkWidget              *child;
   gboolean                new_printer_available = FALSE;
@@ -828,22 +817,21 @@ actualize_printers_list_cb (GObject      *source_object,
   self->num_dests = cups_dests->num_of_dests;
   g_free (cups_dests);
 
-  widget = (GtkWidget*) gtk_builder_get_object (self->builder, "main-vbox");
   if ((self->num_dests == 0 && self->new_printer_name == NULL) ||
       (self->num_dests == 1 + g_list_length (self->deleted_printers) &&
        self->deleted_printer_name != NULL))
     pp_cups_connection_test_async (PP_CUPS (source_object), NULL, set_current_page, self);
   else
-    gtk_stack_set_visible_child_name (GTK_STACK (widget), "printers-list");
+    gtk_stack_set_visible_child_name (self->main_stack, "printers-list");
 
-  widget = (GtkWidget*) gtk_builder_get_object (self->builder, "content");
-  child = gtk_widget_get_first_child (widget);
+  child = gtk_widget_get_first_child (GTK_WIDGET (self->content));
   while (child)
     {
       GtkWidget *next = gtk_widget_get_next_sibling (child);
 
-      if (remove_nonexisting_entry (self, PP_PRINTER_ENTRY (child)))
-        gtk_list_box_remove (GTK_LIST_BOX (widget), child);
+      if (PP_IS_PRINTER_ENTRY (child))
+        if (remove_nonexisting_entry (self, PP_PRINTER_ENTRY (child)))
+          gtk_list_box_remove (self->content, child);
 
       child = next;
     }
@@ -883,15 +871,12 @@ actualize_printers_list_cb (GObject      *source_object,
 
   if (self->new_printer_name != NULL)
     {
-      GtkScrolledWindow      *scrolled_window;
       GtkAllocation           allocation;
       GtkAdjustment          *adjustment;
       GtkWidget              *printer_entry;
 
       /* Scroll the view to show the newly added printer-entry. */
-      scrolled_window = GTK_SCROLLED_WINDOW (gtk_builder_get_object (self->builder,
-                                                                     "scrolled-window"));
-      adjustment = gtk_scrolled_window_get_vadjustment (scrolled_window);
+      adjustment = gtk_scrolled_window_get_vadjustment (self->scrolled_window);
 
       printer_entry = GTK_WIDGET (g_hash_table_lookup (self->printer_entries,
                                                        self->new_printer_name));
@@ -932,19 +917,11 @@ printer_add_async_cb (GObject      *source_object,
         {
           g_warning ("%s", error->message);
 
-          GtkWidget *message_dialog;
+          if (!self->toast)
+            self->toast = adw_toast_new ("");
 
-          message_dialog = gtk_message_dialog_new (NULL,
-                                                   0,
-                                                   GTK_MESSAGE_ERROR,
-                                                   GTK_BUTTONS_CLOSE,
-          /* Translators: Addition of the new printer failed. */
-                                                   _("Failed to add new printer."));
-          g_signal_connect (message_dialog,
-                            "response",
-                            G_CALLBACK (gtk_window_destroy),
-                            NULL);
-          gtk_widget_show (message_dialog);
+          adw_toast_overlay_add_toast (self->toast_overlay, self->toast);
+          adw_toast_set_title (self->toast, _("Failed to add new printer."));
         }
     }
 
@@ -952,7 +929,7 @@ printer_add_async_cb (GObject      *source_object,
 }
 
 static void
-new_printer_dialog_response_cb (GtkDialog *_dialog,
+new_printer_dialog_response_cb (GtkWindow *_dialog,
                                 gint       response_id,
                                 gpointer   user_data)
 {
@@ -990,7 +967,7 @@ printer_add_cb (CcPrintersPanel *self)
   gtk_window_set_transient_for (GTK_WINDOW (self->pp_new_printer_dialog),
                                             GTK_WINDOW (native));
 
-  gtk_widget_show (GTK_WIDGET (self->pp_new_printer_dialog));
+  gtk_window_present (GTK_WINDOW (self->pp_new_printer_dialog));
 }
 
 static void
@@ -998,7 +975,6 @@ update_sensitivity (gpointer user_data)
 {
   CcPrintersPanel         *self = (CcPrintersPanel*) user_data;
   const char              *cups_server = NULL;
-  GtkWidget               *widget;
   gboolean                 local_server = TRUE;
   gboolean                 no_cups = FALSE;
   gboolean                 empty_state = FALSE;
@@ -1009,10 +985,9 @@ update_sensitivity (gpointer user_data)
     self->lockdown_settings &&
     !g_settings_get_boolean (self->lockdown_settings, "disable-print-setup");
 
-  widget = (GtkWidget*) gtk_builder_get_object (self->builder, "main-vbox");
-  if (g_strcmp0 (gtk_stack_get_visible_child_name (GTK_STACK (widget)), "no-cups-page") == 0)
+  if (g_strcmp0 (gtk_stack_get_visible_child_name (self->main_stack), "no-cups-page") == 0)
     no_cups = TRUE;
-  else if (g_strcmp0 (gtk_stack_get_visible_child_name (GTK_STACK (widget)), "empty-state") == 0)
+  else if (g_strcmp0 (gtk_stack_get_visible_child_name (self->main_stack), "empty-state") == 0)
     empty_state = TRUE;
 
   cups_server = cupsServer ();
@@ -1023,18 +998,16 @@ update_sensitivity (gpointer user_data)
       cups_server[0] != '/')
     local_server = FALSE;
 
-  widget = (GtkWidget*) gtk_builder_get_object (self->builder, "search-button");
-  gtk_widget_set_visible (widget, !no_cups);
+  gtk_widget_set_visible (self->search_button, !no_cups);
+  gtk_widget_set_sensitive (self->search_button, !empty_state);
 
-  widget = (GtkWidget*) gtk_builder_get_object (self->builder, "search-bar");
-  gtk_widget_set_visible (widget, !no_cups);
+  gtk_widget_set_visible (GTK_WIDGET (self->search_bar), !no_cups);
+  gtk_widget_set_sensitive (GTK_WIDGET (self->search_bar), !empty_state);
 
-  widget = (GtkWidget*) gtk_builder_get_object (self->builder, "printer-add-button");
-  gtk_widget_set_visible (widget, !empty_state);
-  gtk_widget_set_sensitive (widget, local_server && self->is_authorized && !no_cups && !self->new_printer_name);
+  gtk_widget_set_visible (self->printer_add_button, !empty_state);
+  gtk_widget_set_sensitive (self->printer_add_button, local_server && self->is_authorized && !no_cups && !self->new_printer_name);
 
-  widget = (GtkWidget*) gtk_builder_get_object (self->builder, "printer-add-button2");
-  gtk_widget_set_sensitive (widget, local_server && self->is_authorized && !no_cups && !self->new_printer_name);
+  gtk_widget_set_sensitive (self->printer_add_button_empty, local_server && self->is_authorized && !no_cups && !self->new_printer_name);
 }
 
 static void
@@ -1074,8 +1047,7 @@ cups_status_check_cb (GObject      *source_object,
       actualize_printers_list (self);
       attach_to_cups_notifier (self);
 
-      g_source_remove (self->cups_status_check_id);
-      self->cups_status_check_id = 0;
+      g_clear_handle_id (&self->cups_status_check_id, g_source_remove);
     }
 }
 
@@ -1138,7 +1110,6 @@ filter_function (GtkListBoxRow *row,
 {
   CcPrintersPanel        *self = (CcPrintersPanel*) user_data;
   PpPrinterEntry         *entry = PP_PRINTER_ENTRY (row);
-  GtkWidget              *search_entry;
   gboolean                retval;
   g_autofree gchar       *search = NULL;
   g_autofree gchar       *name = NULL;
@@ -1146,9 +1117,7 @@ filter_function (GtkListBoxRow *row,
   GList                  *iter;
   const gchar            *search_text;
 
-  search_entry = (GtkWidget*)
-    gtk_builder_get_object (self->builder, "search-entry");
-  search_text = gtk_editable_get_text (GTK_EDITABLE (search_entry));
+  search_text = gtk_editable_get_text (GTK_EDITABLE (self->search_entry));
 
   if (g_utf8_strlen (search_text, -1) == 0)
     {
@@ -1184,6 +1153,8 @@ filter_function (GtkListBoxRow *row,
         }
     }
 
+  gtk_widget_set_visible (GTK_WIDGET (row), retval);
+
   return retval;
 }
 
@@ -1212,18 +1183,66 @@ sort_function (GtkListBoxRow *row1,
 }
 
 static void
+cc_printers_panel_class_init (CcPrintersPanelClass *klass)
+{
+  GObjectClass *object_class = G_OBJECT_CLASS (klass);
+  GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
+  CcPanelClass *panel_class = CC_PANEL_CLASS (klass);
+
+  object_class->get_property = cc_printers_panel_get_property;
+  object_class->set_property = cc_printers_panel_set_property;
+  object_class->constructed = cc_printers_panel_constructed;
+  object_class->dispose = cc_printers_panel_dispose;
+
+  panel_class->get_help_uri = cc_printers_panel_get_help_uri;
+
+  g_object_class_override_property (object_class, PROP_PARAMETERS, "parameters");
+
+  g_object_class_install_property (object_class,
+                                   PROP_COMPACT,
+                                   g_param_spec_boolean ("compact",
+                                                         "compact",
+                                                         "compact",
+                                                         FALSE,
+                                                         G_PARAM_READWRITE));
+
+  g_type_ensure (CC_TYPE_PERMISSION_INFOBAR);
+
+  gtk_widget_class_set_template_from_resource (widget_class, "/org/gnome/control-center/printers/cc-printers-panel.ui");
+
+  gtk_widget_class_bind_template_child (widget_class, CcPrintersPanel, content);
+  gtk_widget_class_bind_template_child (widget_class, CcPrintersPanel, main_stack);
+  gtk_widget_class_bind_template_child (widget_class, CcPrintersPanel, permission_infobar);
+  gtk_widget_class_bind_template_child (widget_class, CcPrintersPanel, printer_add_button);
+  gtk_widget_class_bind_template_child (widget_class, CcPrintersPanel, printer_add_button_empty);
+  gtk_widget_class_bind_template_child (widget_class, CcPrintersPanel, scrolled_window);
+  gtk_widget_class_bind_template_child (widget_class, CcPrintersPanel, search_bar);
+  gtk_widget_class_bind_template_child (widget_class, CcPrintersPanel, search_button);
+  gtk_widget_class_bind_template_child (widget_class, CcPrintersPanel, search_entry);
+  gtk_widget_class_bind_template_child (widget_class, CcPrintersPanel, toast_overlay);
+
+  gtk_widget_class_bind_template_callback (widget_class, printer_add_cb);
+  gtk_widget_class_bind_template_callback (widget_class, on_printer_deletion_undone);
+  gtk_widget_class_bind_template_callback (widget_class, on_notification_dismissed);
+}
+
+static void
 cc_printers_panel_init (CcPrintersPanel *self)
 {
-  GtkWidget              *top_widget;
-  GtkWidget              *widget;
-  g_autoptr(GError)       error = NULL;
-  const gchar            *objects[] = { "overlay", "permission-infobar", "top-right-buttons", "printer-add-button", "search-button", NULL };
-  guint                   builder_result;
+  g_autoptr(GtkCssProvider) provider = NULL;
+
+  gtk_widget_init_template (GTK_WIDGET (self));
 
   g_resources_register (cc_printers_get_resource ());
 
+  provider = gtk_css_provider_new ();
+  gtk_css_provider_load_from_resource (provider,
+                                       "/org/gnome/control-center/printers/printers.css");
+  gtk_style_context_add_provider_for_display (gdk_display_get_default (),
+                                              GTK_STYLE_PROVIDER (provider),
+                                              GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+
   /* initialize main data structure */
-  self->builder = gtk_builder_new ();
   self->reference = g_object_new (G_TYPE_OBJECT, NULL);
 
   self->cups = pp_cups_new ();
@@ -1233,59 +1252,18 @@ cc_printers_panel_init (CcPrintersPanel *self)
                                                  g_free,
                                                  NULL);
 
-  g_type_ensure (CC_TYPE_PERMISSION_INFOBAR);
-
   g_object_set_data_full (self->reference, "self", self, NULL);
 
-  builder_result = gtk_builder_add_objects_from_resource (self->builder,
-                                                          "/org/gnome/control-center/printers/printers.ui",
-                                                          objects, &error);
-
-  if (builder_result == 0)
-    {
-      /* Translators: The XML file containing user interface can not be loaded */
-      g_warning (_("Could not load ui: %s"), error->message);
-      return;
-    }
-
-  self->notification = (GtkRevealer*)
-    gtk_builder_get_object (self->builder, "notification");
-
-  widget = (GtkWidget*)
-    gtk_builder_get_object (self->builder, "notification-undo-button");
-  g_signal_connect_object (widget, "clicked", G_CALLBACK (on_printer_deletion_undone), self, G_CONNECT_SWAPPED);
-
-  widget = (GtkWidget*)
-    gtk_builder_get_object (self->builder, "notification-dismiss-button");
-  g_signal_connect_object (widget, "clicked", G_CALLBACK (on_notification_dismissed), self, G_CONNECT_SWAPPED);
-
-  self->permission_infobar = (CcPermissionInfobar*)
-    gtk_builder_get_object (self->builder, "permission-infobar");
-
-  /* add the top level widget */
-  top_widget = (GtkWidget*)
-    gtk_builder_get_object (self->builder, "overlay");
-
   /* connect signals */
-  widget = (GtkWidget*)
-    gtk_builder_get_object (self->builder, "printer-add-button");
-  g_signal_connect_object (widget, "clicked", G_CALLBACK (printer_add_cb), self, G_CONNECT_SWAPPED);
-
-  widget = (GtkWidget*)
-    gtk_builder_get_object (self->builder, "printer-add-button2");
-  g_signal_connect_object (widget, "clicked", G_CALLBACK (printer_add_cb), self, G_CONNECT_SWAPPED);
-
-  widget = (GtkWidget*)
-    gtk_builder_get_object (self->builder, "content");
-  gtk_list_box_set_filter_func (GTK_LIST_BOX (widget),
+  gtk_list_box_set_filter_func (self->content,
                                 filter_function,
                                 self,
                                 NULL);
-  g_signal_connect_swapped (gtk_builder_get_object (self->builder, "search-entry"),
+  g_signal_connect_swapped (self->search_entry,
                             "search-changed",
                             G_CALLBACK (gtk_list_box_invalidate_filter),
-                            widget);
-  gtk_list_box_set_sort_func (GTK_LIST_BOX (widget),
+                            self->content);
+  gtk_list_box_set_sort_func (self->content,
                               sort_function,
                               NULL,
                               NULL);
@@ -1311,9 +1289,6 @@ cc_printers_panel_init (CcPrintersPanel *self)
 
       cc_permission_infobar_set_permission (self->permission_infobar,
                                             self->permission);
-      cc_permission_infobar_set_title (self->permission_infobar,
-				       _("Unlock to Add Printers and Change Settings"));
-
       on_permission_changed (self);
     }
   else
@@ -1331,10 +1306,4 @@ Please check your installation");
                       self);
 
   pp_cups_connection_test_async (self->cups, cc_panel_get_cancellable (CC_PANEL (self)), connection_test_cb, self);
-  cc_panel_set_content (CC_PANEL (self), top_widget);
-
-  widget = (GtkWidget*)
-    gtk_builder_get_object (self->builder, "top-right-buttons");
-  adw_header_bar_pack_end (ADW_HEADER_BAR (cc_panel_get_titlebar (CC_PANEL (self))),
-                           widget);
 }

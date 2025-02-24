@@ -46,13 +46,12 @@ enum
 
 
 struct _PpPPDSelectionDialog {
-  GtkDialog parent_instance;
+  AdwWindow parent_instance;
 
   GtkButton   *ppd_selection_select_button;
-  GtkSpinner  *ppd_spinner;
-  GtkLabel    *progress_label;
   GtkTreeView *ppd_selection_manufacturers_treeview;
   GtkTreeView *ppd_selection_models_treeview;
+  GtkStack *stack;
 
   UserResponseCallback user_callback;
   gpointer             user_data;
@@ -64,7 +63,7 @@ struct _PpPPDSelectionDialog {
   PPDList *list;
 };
 
-G_DEFINE_TYPE (PpPPDSelectionDialog, pp_ppd_selection_dialog, GTK_TYPE_DIALOG)
+G_DEFINE_TYPE (PpPPDSelectionDialog, pp_ppd_selection_dialog, ADW_TYPE_WINDOW)
 
 static void
 manufacturer_selection_changed_cb (PpPPDSelectionDialog *self)
@@ -162,10 +161,7 @@ fill_ppds_list (PpPPDSelectionDialog *self)
   GtkTreeIter      *preselect_iter = NULL;
   gint              i;
 
-  gtk_widget_hide (GTK_WIDGET (self->ppd_spinner));
-  gtk_spinner_stop (self->ppd_spinner);
-
-  gtk_widget_hide (GTK_WIDGET (self->progress_label));
+  gtk_stack_set_visible_child_name (self->stack, "ppd-selection-page");
 
   treeview = self->ppd_selection_manufacturers_treeview;
 
@@ -223,7 +219,7 @@ populate_dialog (PpPPDSelectionDialog *self)
   header = gtk_label_new (gtk_tree_view_column_get_title (column));
   gtk_widget_set_margin_start (header, 10);
   gtk_tree_view_column_set_widget (column, header);
-  gtk_widget_show (header);
+  gtk_widget_set_visible (header, TRUE);
   gtk_tree_view_append_column (manufacturers_treeview, column);
 
 
@@ -240,7 +236,6 @@ populate_dialog (PpPPDSelectionDialog *self)
   header = gtk_label_new (gtk_tree_view_column_get_title (column));
   gtk_widget_set_margin_start (header, 10);
   gtk_tree_view_column_set_widget (column, header);
-  gtk_widget_show (header);
   gtk_tree_view_append_column (models_treeview, column);
 
 
@@ -250,50 +245,45 @@ populate_dialog (PpPPDSelectionDialog *self)
   g_signal_connect_object (gtk_tree_view_get_selection (manufacturers_treeview),
                            "changed", G_CALLBACK (manufacturer_selection_changed_cb), self, G_CONNECT_SWAPPED);
 
-  if (!self->list)
-    {
-      gtk_widget_show (GTK_WIDGET (self->ppd_spinner));
-      gtk_spinner_start (self->ppd_spinner);
-
-      gtk_widget_show (GTK_WIDGET (self->progress_label));
-    }
-  else
+  if (self->list)
     {
       fill_ppds_list (self);
     }
 }
 
 static void
-ppd_selection_dialog_response_cb (PpPPDSelectionDialog *self,
-                                  gint       response_id)
+select_cb (PpPPDSelectionDialog *self)
 {
   GtkTreeSelection *selection;
   GtkTreeModel     *model;
   GtkTreeView      *models_treeview;
   GtkTreeIter       iter;
 
-  if (response_id == GTK_RESPONSE_OK)
+  models_treeview = self->ppd_selection_models_treeview;
+
+  if (models_treeview)
     {
-      models_treeview = self->ppd_selection_models_treeview;
+      selection = gtk_tree_view_get_selection (models_treeview);
 
-      if (models_treeview)
+      if (selection)
         {
-          selection = gtk_tree_view_get_selection (models_treeview);
-
-          if (selection)
+          if (gtk_tree_selection_get_selected (selection, &model, &iter))
             {
-              if (gtk_tree_selection_get_selected (selection, &model, &iter))
-                {
-                  gtk_tree_model_get (model, &iter,
-                                      PPD_NAMES_COLUMN, &self->ppd_name,
-                                      PPD_DISPLAY_NAMES_COLUMN, &self->ppd_display_name,
-                                      -1);
-                }
+              gtk_tree_model_get (model, &iter,
+                                  PPD_NAMES_COLUMN, &self->ppd_name,
+                                  PPD_DISPLAY_NAMES_COLUMN, &self->ppd_display_name,
+                                  -1);
             }
         }
     }
 
-  self->user_callback (GTK_DIALOG (self), response_id, self->user_data);
+  self->user_callback (GTK_WINDOW (self), GTK_RESPONSE_OK, self->user_data);
+}
+
+static void
+cancel_cb (PpPPDSelectionDialog *self)
+{
+  self->user_callback (GTK_WINDOW (self), GTK_RESPONSE_CANCEL, self->user_data);
 }
 
 PpPPDSelectionDialog *
@@ -304,7 +294,7 @@ pp_ppd_selection_dialog_new (PPDList              *ppd_list,
 {
   PpPPDSelectionDialog *self;
 
-  self = g_object_new (pp_ppd_selection_dialog_get_type (), NULL);
+  self = g_object_new (PP_TYPE_PPD_SELECTION_DIALOG, NULL);
 
   self->user_callback = user_callback;
   self->user_data = user_data;
@@ -313,14 +303,19 @@ pp_ppd_selection_dialog_new (PPDList              *ppd_list,
 
   self->manufacturer = get_standard_manufacturers_name (manufacturer);
 
-  /* connect signal */
-  g_signal_connect_object (self, "response", G_CALLBACK (ppd_selection_dialog_response_cb), self, G_CONNECT_SWAPPED);
-
-  gtk_spinner_start (self->ppd_spinner);
-
   populate_dialog (self);
 
   return self;
+}
+
+static gboolean
+pp_ppd_selection_dialog_close_request (GtkWindow *window)
+{
+  PpPPDSelectionDialog *self = PP_PPD_SELECTION_DIALOG (window);
+
+  cancel_cb (self);
+
+  return GDK_EVENT_STOP;
 }
 
 static void
@@ -338,17 +333,23 @@ pp_ppd_selection_dialog_dispose (GObject *object)
 void
 pp_ppd_selection_dialog_class_init (PpPPDSelectionDialogClass *klass)
 {
+  GtkWindowClass *window_class = GTK_WINDOW_CLASS (klass);
   GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
   GObjectClass   *object_class = G_OBJECT_CLASS (klass);
 
-  gtk_widget_class_set_template_from_resource (widget_class, "/org/gnome/control-center/printers/ppd-selection-dialog.ui");
+  gtk_widget_class_set_template_from_resource (widget_class, "/org/gnome/control-center/printers/pp-ppd-selection-dialog.ui");
   gtk_widget_class_bind_template_child (widget_class, PpPPDSelectionDialog, ppd_selection_select_button);
-  gtk_widget_class_bind_template_child (widget_class, PpPPDSelectionDialog, ppd_spinner);
-  gtk_widget_class_bind_template_child (widget_class, PpPPDSelectionDialog, progress_label);
   gtk_widget_class_bind_template_child (widget_class, PpPPDSelectionDialog, ppd_selection_manufacturers_treeview);
   gtk_widget_class_bind_template_child (widget_class, PpPPDSelectionDialog, ppd_selection_models_treeview);
+  gtk_widget_class_bind_template_child (widget_class, PpPPDSelectionDialog, stack);
+
+  gtk_widget_class_bind_template_callback (widget_class, select_cb);
+  gtk_widget_class_bind_template_callback (widget_class, cancel_cb);
 
   object_class->dispose = pp_ppd_selection_dialog_dispose;
+  window_class->close_request = pp_ppd_selection_dialog_close_request;
+
+  gtk_widget_class_add_binding_action (widget_class, GDK_KEY_Escape, 0, "window.close", NULL);
 }
 
 void

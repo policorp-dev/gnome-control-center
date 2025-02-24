@@ -58,7 +58,7 @@ add_details_row (GtkWidget *details, gint top, const gchar *heading, const gchar
         GtkWidget *value_label;
 
         heading_label = gtk_label_new (heading);
-        gtk_style_context_add_class (gtk_widget_get_style_context (heading_label), "dim-label");
+        gtk_widget_add_css_class (heading_label, "dim-label");
         gtk_widget_set_halign (heading_label, GTK_ALIGN_END);
         gtk_widget_set_valign (heading_label, GTK_ALIGN_START);
         gtk_widget_set_hexpand (heading_label, TRUE);
@@ -213,8 +213,9 @@ device_ethernet_refresh_ui (NetDeviceEthernet *self)
         if (state != NM_DEVICE_STATE_UNAVAILABLE) {
                 guint speed = nm_device_ethernet_get_speed (NM_DEVICE_ETHERNET (self->device));
                 if (speed > 0) {
-                        /* Translators: network device speed */
-                        speed_text = g_strdup_printf (_("%d Mb/s"), speed);
+                        /* Translators: the %'d is replaced by the network device speed with
+                         * thousands separator, so do not change to %d */
+                        speed_text = g_strdup_printf (_("%'d Mb/s"), speed);
                 }
         }
         status = panel_device_status_to_localized_string (self->device, speed_text);
@@ -314,7 +315,7 @@ add_row (NetDeviceEthernet *self, NMConnection *connection)
         gtk_widget_set_hexpand (widget, TRUE);
         gtk_box_append (GTK_BOX (box), widget);
 
-        widget = gtk_button_new_from_icon_name ("emblem-system-symbolic");
+        widget = gtk_button_new_from_icon_name ("cog-wheel-symbolic");
         gtk_widget_set_margin_start (widget, 12);
         gtk_widget_set_margin_end (widget, 12);
         gtk_widget_set_margin_top (widget, 8);
@@ -346,11 +347,9 @@ populate_ui (NetDeviceEthernet *self)
 {
         GSList *connections, *l;
         NMConnection *connection;
-        GtkWidget *child;
         gint n_connections;
 
-        while ((child = gtk_widget_get_first_child (GTK_WIDGET (self->connection_list))) != NULL)
-               gtk_list_box_remove (self->connection_list, child);
+        gtk_list_box_remove_all (self->connection_list);
 
         connections = net_device_get_valid_connections (self->client, self->device);
         for (l = connections; l; l = l->next) {
@@ -516,7 +515,7 @@ net_device_ethernet_new (NMClient *client, NMDevice *device)
 {
         NetDeviceEthernet *self;
 
-        self = g_object_new (net_device_ethernet_get_type (), NULL);
+        self = g_object_new (NET_TYPE_DEVICE_ETHERNET, NULL);
         self->client = g_object_ref (client);
         self->device = g_object_ref (device);
 

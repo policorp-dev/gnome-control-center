@@ -35,11 +35,11 @@ struct _CcCalibArea
 {
   GtkWindow parent_instance;
 
-  struct Calib calibrator;
-  XYinfo       axis;
-  gboolean     swap;
-  gboolean     success;
-  GdkDevice   *device;
+  CcCalibrator *calibrator;
+  XYinfo        axis;
+  gboolean      swap;
+  gboolean      success;
+  GsdDevice    *device;
 
   GtkWidget  *error_revealer;
   GtkWidget  *title_revealer;
@@ -63,7 +63,7 @@ G_DEFINE_TYPE (CcCalibArea, cc_calib_area, GTK_TYPE_WINDOW)
 static void
 cc_calib_area_notify_finish (CcCalibArea *area)
 {
-  gtk_widget_hide (GTK_WIDGET (area));
+  gtk_widget_set_visible (GTK_WIDGET (area), FALSE);
 
   (*area->callback) (area, area->user_data);
 }
@@ -92,7 +92,7 @@ set_success (CcCalibArea *area)
 static void
 set_calibration_status (CcCalibArea *area)
 {
-  area->success = finish (&area->calibrator, &area->axis, &area->swap);
+  area->success = cc_calibrator_finish (area->calibrator, &area->axis, &area->swap);
 
   if (area->success)
     {
@@ -120,8 +120,8 @@ hide_error_message (CcCalibArea *area)
 }
 
 static void
-set_active_target (CcCalibArea *area,
-                   int          n_target)
+set_active_target (CcCalibArea       *area,
+                   CcCalibratorState  which)
 {
   GtkWidget *targets[] = {
     area->target1,
@@ -131,20 +131,24 @@ set_active_target (CcCalibArea *area,
   };
   int i;
 
+  g_return_if_fail (which < G_N_ELEMENTS (targets));
+
   for (i = 0; i < G_N_ELEMENTS (targets); i++)
-    gtk_widget_set_sensitive (targets[i], i == n_target);
+    gtk_widget_set_sensitive (targets[i], i == which);
 }
 
 static void
-on_gesture_press (GtkGestureClick *gesture,
+on_gesture_press (CcCalibArea     *area,
                   guint            n_press,
                   gdouble          x,
                   gdouble          y,
-                  CcCalibArea     *area)
+                  GtkGestureClick *gesture)
 {
-  gint num_clicks;
+  GsdDeviceManager *manager = gsd_device_manager_get ();
+  CcCalibratorState state;
   gboolean success;
   GdkDevice *source;
+  GsdDevice *device;
 
   if (area->success)
     return;
@@ -154,43 +158,41 @@ on_gesture_press (GtkGestureClick *gesture,
   if (gdk_device_get_source (source) == GDK_SOURCE_TOUCHSCREEN)
     return;
 
+  device = gsd_device_manager_lookup_gdk_device (manager, source);
+
   /* Check matching device if a device was provided */
-  if (area->device && area->device != source)
+  if (area->device && area->device != device)
     {
       g_debug ("Ignoring input from device %s",
 	       gdk_device_get_name (source));
       return;
     }
 
+  /* Reset the clock */
+  cc_clock_set_duration (CC_CLOCK (area->clock), MAX_TIME);
+
   /* Handle click */
-  /* FIXME: reset clock */
-  success = add_click(&area->calibrator,
-                      (int) x,
-                      (int) y);
-
-  num_clicks = area->calibrator.num_clicks;
-
-  if (!success && num_clicks == 0)
+  success = cc_calibrator_add_click (area->calibrator, (int) x, (int) y);
+  if (!success)
     show_error_message (area);
   else
     hide_error_message (area);
 
-  /* Are we done yet? */
-  if (num_clicks >= 4)
+  state = cc_calibrator_get_state (area->calibrator) ;
+  if (state == CC_CALIBRATOR_STATE_COMPLETE)
     {
       set_calibration_status (area);
       return;
     }
 
-  set_active_target (area, num_clicks);
+  set_active_target (area, state);
 }
 
 static gboolean
-on_key_release (GtkEventControllerKey *controller,
+on_key_release (CcCalibArea           *area,
 		guint                  keyval,
 		guint                  keycode,
-		GdkModifierType        state,
-		CcCalibArea           *area)
+		GdkModifierType        state)
 {
   if (area->success || keyval != GDK_KEY_Escape)
     return GDK_EVENT_PROPAGATE;
@@ -200,8 +202,7 @@ on_key_release (GtkEventControllerKey *controller,
 }
 
 static void
-on_clock_finished (CcClock     *clock,
-                   CcCalibArea *area)
+on_clock_finished (CcCalibArea *area)
 {
   set_calibration_status (area);
 }
@@ -248,16 +249,9 @@ cc_calib_area_size_allocate (GtkWidget *widget,
 {
   CcCalibArea *calib_area = CC_CALIB_AREA (widget);
 
-  if (calib_area->calibrator.geometry.width != width ||
-      calib_area->calibrator.geometry.height != height)
-    {
-      calib_area->calibrator.geometry.width = width;
-      calib_area->calibrator.geometry.height = height;
-
-      /* reset calibration if already started */
-      reset (&calib_area->calibrator);
-      set_active_target (calib_area, 0);
-    }
+  cc_calibrator_update_geometry (calib_area->calibrator, width, height);
+  if (cc_calibrator_get_state (calib_area->calibrator) == CC_CALIBRATOR_STATE_UPPER_LEFT)
+      set_active_target (calib_area, CC_CALIBRATOR_STATE_UPPER_LEFT);
 
   GTK_WIDGET_CLASS (cc_calib_area_parent_class)->size_allocate (widget,
                                                                 width,
@@ -306,8 +300,8 @@ cc_calib_area_init (CcCalibArea *calib_area)
                                               GTK_STYLE_PROVIDER_PRIORITY_USER);
 
   cc_clock_set_duration (CC_CLOCK (calib_area->clock), MAX_TIME);
-  g_signal_connect (calib_area->clock, "finished",
-                    G_CALLBACK (on_clock_finished), calib_area);
+  g_signal_connect_swapped (calib_area->clock, "finished",
+                            G_CALLBACK (on_clock_finished), calib_area);
 
 #ifndef FAKE_AREA
   /* No cursor */
@@ -328,14 +322,14 @@ cc_calib_area_init (CcCalibArea *calib_area)
 
   click = gtk_gesture_click_new ();
   gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (click), GDK_BUTTON_PRIMARY);
-  g_signal_connect (click, "pressed",
-                    G_CALLBACK (on_gesture_press), calib_area);
+  g_signal_connect_swapped (click, "pressed",
+                            G_CALLBACK (on_gesture_press), calib_area);
   gtk_widget_add_controller (GTK_WIDGET (calib_area),
                              GTK_EVENT_CONTROLLER (click));
 
   key = gtk_event_controller_key_new ();
-  g_signal_connect (key, "key-released",
-                    G_CALLBACK (on_key_release), calib_area);
+  g_signal_connect_swapped (key, "key-released",
+                            G_CALLBACK (on_key_release), calib_area);
   gtk_widget_add_controller (GTK_WIDGET (calib_area), key);
 }
 
@@ -348,7 +342,7 @@ cc_calib_area_init (CcCalibArea *calib_area)
 CcCalibArea *
 cc_calib_area_new (GdkDisplay     *display,
                    GdkMonitor     *monitor,
-                   GdkDevice      *device,
+                   GsdDevice      *device,
                    FinishCallback  callback,
                    gpointer        user_data,
                    int             threshold_doubleclick,
@@ -362,16 +356,14 @@ cc_calib_area_new (GdkDisplay     *display,
   calib_area->callback = callback;
   calib_area->user_data = user_data;
   calib_area->device = device;
-  calib_area->calibrator.threshold_doubleclick = threshold_doubleclick;
-  calib_area->calibrator.threshold_misclick = threshold_misclick;
-
+  calib_area->calibrator = cc_calibrator_new (threshold_doubleclick, threshold_misclick);
   /* Move to correct screen */
   if (monitor)
     gtk_window_fullscreen_on_monitor (GTK_WINDOW (calib_area), monitor);
   else
     gtk_window_fullscreen (GTK_WINDOW (calib_area));
 
-  gtk_widget_show (GTK_WIDGET (calib_area));
+  gtk_window_present(GTK_WINDOW (calib_area));
 
   return calib_area;
 }
@@ -398,6 +390,7 @@ cc_calib_area_finish (CcCalibArea *area)
 void
 cc_calib_area_free (CcCalibArea *area)
 {
+  g_clear_object (&area->calibrator);
   gtk_window_destroy (GTK_WINDOW (area));
 }
 

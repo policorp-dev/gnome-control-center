@@ -23,9 +23,6 @@
 
 #include <config.h>
 #include <glib/gi18n.h>
-#ifdef HAVE_SNAP
-#include <snapd-glib/snapd-glib.h>
-#endif
 #ifdef HAVE_MALCONTENT
 #include <libmalcontent/malcontent.h>
 #endif
@@ -34,13 +31,16 @@
 
 #include "cc-applications-panel.h"
 #include "cc-applications-row.h"
-#include "cc-toggle-row.h"
-#include "cc-info-row.h"
+#include "cc-list-row-info-button.h"
+#include "cc-list-row.h"
+#include "cc-default-apps-page.h"
+#include "cc-removable-media-settings.h"
 #include "cc-applications-resources.h"
-#include "cc-util.h"
 #ifdef HAVE_SNAP
+#include "cc-snapd-client.h"
 #include "cc-snap-row.h"
 #endif
+#include "cc-util.h"
 #include "globs.h"
 #include "search.h"
 #include "utils.h"
@@ -55,12 +55,19 @@ struct _CcApplicationsPanel
 {
   CcPanel          parent;
 
-  GtkBox          *sidebar_box;
-  GtkListBox      *sidebar_listbox;
-  GtkEntry        *sidebar_search_entry;
-  AdwWindowTitle  *header_title;
+  CcDefaultAppsPage        *default_apps_page;
+  AdwSwitchRow             *autorun_never_row;
+  CcRemovableMediaSettings *removable_media_settings;
+
+  AdwNavigationPage *app_settings_page;
+  GtkStack        *main_page_stack;
+  GtkListBox      *app_listbox;
+  GtkEntry        *app_search_entry;
   GAppInfoMonitor *monitor;
   gulong           monitor_id;
+  GListModel      *app_model;
+  GListModel      *filter_model;
+  GtkFilter       *filter;
 #ifdef HAVE_MALCONTENT
   GCancellable    *cancellable;
 
@@ -80,69 +87,70 @@ struct _CcApplicationsPanel
   GtkLabel        *app_name_label;
   GtkButton       *launch_button;
   GtkButton       *view_details_button;
+  AdwBanner       *sandbox_banner;
+  GtkWidget       *sandbox_info_button;
 
   GDBusProxy      *perm_store;
+  GSettings       *media_handling_settings;
+  GtkListBoxRow   *perm_store_pending_row;
   GSettings       *notification_settings;
   GSettings       *location_settings;
   GSettings       *privacy_settings;
   GSettings       *search_settings;
 
-  GtkStack        *stack;
-  GtkWidget       *empty_box;
-  GtkWidget       *settings_box;
   GtkButton       *install_button;
 
-  AdwPreferencesGroup *integration_section;
-  CcToggleRow     *notification;
-  CcToggleRow     *background;
-  CcToggleRow     *wallpaper;
-  CcToggleRow     *screenshot;
-  CcToggleRow     *sound;
-  CcInfoRow       *no_sound;
-  CcToggleRow     *search;
-  CcInfoRow       *no_search;
-  CcToggleRow     *camera;
-  CcInfoRow       *no_camera;
-  CcToggleRow     *location;
-  CcInfoRow       *no_location;
-  CcToggleRow     *shortcuts;
-  CcToggleRow     *microphone;
-  CcInfoRow       *no_microphone;
-  CcInfoRow       *builtin;
-  GtkDialog       *builtin_dialog;
-  AdwPreferencesGroup *builtin_group;
+  AdwPreferencesGroup *permissions_group;
+  AdwSwitchRow    *notifications_row;
+  AdwSwitchRow    *background_row;
+  AdwSwitchRow    *wallpaper_row;
+  AdwSwitchRow    *screenshots_row;
+  AdwSwitchRow    *sounds_row;
+  CcListRow       *no_sounds_row;
+  AdwSwitchRow    *search_row;
+  CcListRow       *no_search_row;
+  AdwSwitchRow    *camera_row;
+  CcListRow       *no_camera_row;
+  AdwSwitchRow    *location_row;
+  CcListRow       *no_location_row;
+  AdwSwitchRow    *shortcuts_row;
+  AdwSwitchRow    *microphone_row;
+  CcListRow       *no_microphone_row;
+  AdwPreferencesGroup *required_permissions_group;
+  CcListRow       *builtin_row;
+  AdwPreferencesPage *builtin_page;
   GtkListBox      *builtin_list;
-#ifdef HAVE_SNAP
   GList           *snap_permission_rows;
-#endif
 
-  GtkButton       *handler_reset;
-  GtkDialog       *handler_dialog;
-  CcInfoRow       *handler_row;
-  GtkLabel        *handler_title_label;
+  AdwButtonRow    *handler_reset_button_row;
+  AdwPreferencesPage *handler_page;
+  CcListRow       *handler_row;
   AdwPreferencesGroup *handler_file_group;
   AdwPreferencesGroup *handler_link_group;
   GList           *file_handler_rows;
   GList           *link_handler_rows;
 
-  GtkWidget       *usage_section;
-  CcInfoRow       *storage;
-  GtkDialog       *storage_dialog;
-  CcInfoRow       *app;
-  CcInfoRow       *data;
-  CcInfoRow       *cache;
-  CcInfoRow       *total;
-  GtkButton       *clear_cache_button;
+  GtkWidget       *general_group;
+  CcListRow       *storage_row;
+  AdwPreferencesPage *storage_page;
+  AdwActionRow    *storage_page_app_row;
+  AdwActionRow    *storage_page_data_row;
+  AdwActionRow    *storage_page_cache_row;
+  AdwActionRow    *storage_page_total_row;
+  AdwButtonRow    *clear_cache_button_row;
 
   guint64          app_size;
   guint64          cache_size;
   guint64          data_size;
 };
 
-static void select_app (CcApplicationsPanel *self,
-                        const gchar         *app_id);
+CC_PANEL_REGISTER (CcApplicationsPanel, cc_applications_panel)
 
-G_DEFINE_TYPE (CcApplicationsPanel, cc_applications_panel, CC_TYPE_PANEL)
+static void select_app (CcApplicationsPanel *self,
+                        const gchar         *app_id,
+                        gboolean             emit_activate);
+
+static void update_handler_dialog (CcApplicationsPanel *self, GAppInfo *info);
 
 enum
 {
@@ -175,11 +183,17 @@ static void
 open_software_cb (CcApplicationsPanel *self)
 {
   const gchar *argv[] = { "gnome-software", "--details", "appid", NULL };
+  g_autofree gchar *argv_app_id = NULL;
 
   if (self->current_app_id == NULL)
     argv[1] = NULL;
+  else if (g_str_has_prefix (self->current_app_id, "org.gnome.Epiphany.WebApp_"))
+    /* GNOME Software only shows info on the webapp desktop file itself */
+    argv_app_id = g_strdup_printf ("%s.desktop", self->current_app_id);
   else
-    argv[2] = self->current_app_id;
+    argv_app_id = g_strdup (self->current_app_id);
+
+  argv[2] = argv_app_id;
 
   g_spawn_async (NULL, (char **)argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL);
 }
@@ -377,7 +391,7 @@ search_cb (CcApplicationsPanel *self)
   if (self->current_app_id)
     set_search_enabled (self,
                         self->current_app_id,
-                        cc_toggle_row_get_allowed (self->search));
+                        adw_switch_row_get_active (self->search_row));
 }
 
 /* --- notification permissions (flatpaks and non-flatpak) --- */
@@ -400,7 +414,7 @@ get_notification_allowed (CcApplicationsPanel *self,
       *set = perms != NULL;
       /* FIXME: needs unreleased xdg-desktop-portals to write permissions on use */
       *set = TRUE;
-      *allowed = perms == NULL || strcmp (perms[0], "no") != 0;
+      *allowed = perms == NULL || g_strcmp0 (perms[0], "no") != 0;
     }
 }
 
@@ -425,7 +439,7 @@ static void
 notification_cb (CcApplicationsPanel *self)
 {
   if (self->current_app_id)
-    set_notification_allowed (self, cc_toggle_row_get_allowed (self->notification));
+    set_notification_allowed (self, adw_switch_row_get_active (self->notifications_row));
 }
 
 static gchar *
@@ -465,7 +479,7 @@ get_background_allowed (CcApplicationsPanel *self,
 {
   g_auto(GStrv) perms = get_portal_permissions (self, "background", "background", app_id);
   *set = TRUE;
-  *allowed = perms == NULL || strcmp (perms[0], "no") != 0;
+  *allowed = perms == NULL || g_strcmp0 (perms[0], "no") != 0;
 }
 
 static void
@@ -482,7 +496,7 @@ static void
 background_cb (CcApplicationsPanel *self)
 {
   if (self->current_app_id)
-    set_background_allowed (self, cc_toggle_row_get_allowed (self->background));
+    set_background_allowed (self, adw_switch_row_get_active (self->background_row));
 }
 
 /* --- wallpaper --- */
@@ -496,7 +510,7 @@ get_wallpaper_allowed (CcApplicationsPanel *self,
   g_auto(GStrv) perms = get_portal_permissions (self, "wallpaper", "wallpaper", app_id);
 
   *set = perms != NULL;
-  *allowed = perms == NULL || strcmp (perms[0], "no") != 0;
+  *allowed = perms == NULL || g_strcmp0 (perms[0], "no") != 0;
 }
 
 static void
@@ -513,7 +527,7 @@ static void
 wallpaper_cb (CcApplicationsPanel *self)
 {
   if (self->current_app_id)
-    set_wallpaper_allowed (self, cc_toggle_row_get_allowed (self->wallpaper));
+    set_wallpaper_allowed (self, adw_switch_row_get_active (self->wallpaper_row));
 }
 
 /* --- screenshot --- */
@@ -527,7 +541,7 @@ get_screenshot_allowed (CcApplicationsPanel *self,
   g_auto(GStrv) perms = get_portal_permissions (self, "screenshot", "screenshot", app_id);
 
   *set = perms != NULL;
-  *allowed = perms == NULL || strcmp (perms[0], "no") != 0;
+  *allowed = perms == NULL || g_strcmp0 (perms[0], "no") != 0;
 }
 
 static void
@@ -544,7 +558,7 @@ static void
 screenshot_cb (CcApplicationsPanel *self)
 {
   if (self->current_app_id)
-    set_screenshot_allowed (self, cc_toggle_row_get_allowed (self->screenshot));
+    set_screenshot_allowed (self, adw_switch_row_get_active (self->screenshots_row));
 }
 
 /* --- shortcuts permissions (flatpak) --- */
@@ -564,7 +578,7 @@ get_shortcuts_allowed (CcApplicationsPanel *self,
    * string value here.
    */
   *set = perms != NULL;
-  *granted = (perms != NULL) && g_ascii_strcasecmp (perms[0], "GRANTED") == 0;
+  *granted = (perms != NULL) && (perms[0] != NULL) && g_ascii_strcasecmp (perms[0], "GRANTED") == 0;
 }
 
 static void
@@ -588,7 +602,7 @@ static void
 shortcuts_cb (CcApplicationsPanel *self)
 {
   if (self->current_app_id)
-    set_shortcuts_allowed (self, cc_toggle_row_get_allowed (self->shortcuts));
+    set_shortcuts_allowed (self, adw_switch_row_get_active (self->shortcuts_row));
 }
 
 /* --- device (microphone, camera, speaker) permissions (flatpak) --- */
@@ -605,7 +619,7 @@ get_device_allowed (CcApplicationsPanel *self,
   perms = get_portal_permissions (self, "devices", device, app_id);
 
   *set = perms != NULL;
-  *allowed = perms == NULL || strcmp (perms[0], "no") != 0;
+  *allowed = perms == NULL || g_strcmp0 (perms[0], "no") != 0;
 }
 
 static void
@@ -625,21 +639,21 @@ static void
 microphone_cb (CcApplicationsPanel *self)
 {
   if (self->current_portal_app_id)
-    set_device_allowed (self, "microphone", cc_toggle_row_get_allowed (self->microphone));
+    set_device_allowed (self, "microphone", adw_switch_row_get_active (self->microphone_row));
 }
 
 static void
 sound_cb (CcApplicationsPanel *self)
 {
   if (self->current_portal_app_id)
-   set_device_allowed (self, "speakers", cc_toggle_row_get_allowed (self->sound));
+   set_device_allowed (self, "speakers", adw_switch_row_get_active (self->sounds_row));
 }
 
 static void
 camera_cb (CcApplicationsPanel *self)
 {
   if (self->current_portal_app_id)
-    set_device_allowed (self, "camera", cc_toggle_row_get_allowed (self->camera));
+    set_device_allowed (self, "camera", adw_switch_row_get_active (self->camera_row));
 }
 
 /* --- location permissions (flatpak) --- */
@@ -655,7 +669,7 @@ get_location_allowed (CcApplicationsPanel *self,
   perms = get_portal_permissions (self, "location", "location", app_id);
 
   *set = perms != NULL;
-  *allowed = perms == NULL || strcmp (perms[0], "NONE") != 0;
+  *allowed = perms == NULL || g_strcmp0 (perms[0], "NONE") != 0;
 }
 
 static void
@@ -676,7 +690,7 @@ static void
 location_cb (CcApplicationsPanel *self)
 {
   if (self->current_portal_app_id)
-    set_location_allowed (self, cc_toggle_row_get_allowed (self->location));
+    set_location_allowed (self, adw_switch_row_get_active (self->location_row));
 }
 
 /* --- permissions section --- */
@@ -688,7 +702,7 @@ remove_snap_permissions (CcApplicationsPanel *self)
   GList *l;
 
   for (l = self->snap_permission_rows; l; l = l->next)
-    adw_preferences_group_remove (self->integration_section, l->data);
+    adw_preferences_group_remove (self->permissions_group, l->data);
   g_clear_pointer (&self->snap_permission_rows, g_list_free);
 }
 
@@ -698,11 +712,9 @@ add_snap_permissions (CcApplicationsPanel *self,
                       const gchar         *app_id)
 {
   const gchar *snap_name;
-  g_autoptr(SnapdClient) client = NULL;
-  g_autoptr(GPtrArray) interfaces = NULL;
-  g_autoptr(GPtrArray) plugs = NULL;
-  g_autoptr(GPtrArray) slots = NULL;
-  SnapdInterface *interface = NULL;
+  g_autoptr(CcSnapdClient) client = NULL;
+  g_autoptr(JsonArray) plugs = NULL;
+  g_autoptr(JsonArray) slots = NULL;
   gint added = 0;
   g_autoptr(GError) error = NULL;
   g_autoptr(GError) interfaces_error = NULL;
@@ -711,31 +723,20 @@ add_snap_permissions (CcApplicationsPanel *self,
     return FALSE;
   snap_name = app_id + strlen (PORTAL_SNAP_PREFIX);
 
-  client = snapd_client_new ();
+  client = cc_snapd_client_new ();
 
-  interfaces = snapd_client_get_interfaces2_sync (client,
-                                                  SNAPD_GET_INTERFACES_FLAGS_NONE,
-                                                  NULL,
-                                                  NULL, &interfaces_error);
-  if (interfaces == NULL)
-    g_warning ("Failed to get snap interfaces: %s", interfaces_error->message);
-
-  if (!snapd_client_get_connections2_sync (client,
-                                           SNAPD_GET_CONNECTIONS_FLAGS_SELECT_ALL,
-                                           NULL, NULL,
-                                           NULL, NULL,
-                                           &plugs, &slots,
-                                           NULL, &error))
+  if (!cc_snapd_client_get_all_connections_sync (client, &plugs, &slots, cc_panel_get_cancellable (CC_PANEL (self)), &error))
     {
       g_warning ("Failed to get snap connections: %s", error->message);
       return FALSE;
     }
 
-  for (int i = 0; i < plugs->len; i++)
+  for (guint i = 0; i < json_array_get_length (plugs); i++)
     {
-      SnapdPlug *plug = g_ptr_array_index (plugs, i);
+      JsonObject *plug = json_array_get_object_element (plugs, i);
+      const gchar *plug_interface;
       CcSnapRow *row;
-      g_autoptr(GPtrArray) available_slots = NULL;
+      g_autoptr(JsonArray) available_slots = NULL;
       const gchar * const hidden_interfaces[] = { "content",
                                                   "desktop", "desktop-legacy",
                                                   "mir",
@@ -745,35 +746,26 @@ add_snap_permissions (CcApplicationsPanel *self,
                                                   NULL };
 
       /* Skip if not relating to this snap */
-      if (g_strcmp0 (snapd_plug_get_snap (plug), snap_name) != 0)
+      if (g_strcmp0 (json_object_get_string_member (plug, "snap"), snap_name) != 0)
         continue;
 
       /* Ignore interfaces that are too low level to make sense to show or disable */
-      if (g_strv_contains (hidden_interfaces, snapd_plug_get_interface (plug)))
+      plug_interface = json_object_get_string_member (plug, "interface");
+      if (g_strv_contains (hidden_interfaces, plug_interface))
         continue;
 
-      available_slots = g_ptr_array_new_with_free_func (g_object_unref);
-      for (int j = 0; j < slots->len; j++)
+      available_slots = json_array_new ();
+      for (guint j = 0; j < json_array_get_length (slots); j++)
         {
-          SnapdSlot *slot = g_ptr_array_index (slots, j);
-          if (g_strcmp0 (snapd_plug_get_interface (plug), snapd_slot_get_interface (slot)) != 0)
+          JsonObject *slot = json_array_get_object_element (slots, j);
+          if (g_strcmp0 (plug_interface, json_object_get_string_member (slot, "interface")) != 0)
             continue;
 
-          g_ptr_array_add (available_slots, g_object_ref (slot));
+          json_array_add_object_element (available_slots, slot);
         }
 
-      if (interfaces != NULL)
-        {
-          for (int j = 0; j < interfaces->len; j++)
-            {
-              SnapdInterface *i = g_ptr_array_index (interfaces, j);
-              if (g_strcmp0 (snapd_interface_get_name (i), snapd_plug_get_interface (plug)) == 0)
-                interface = i;
-            }
-        }
-
-      row = cc_snap_row_new (cc_panel_get_cancellable (CC_PANEL (self)), interface, plug, available_slots);
-      adw_preferences_group_add (self->integration_section, GTK_WIDGET (row));
+      row = cc_snap_row_new (cc_panel_get_cancellable (CC_PANEL (self)), plug, available_slots);
+      adw_preferences_group_add (self->permissions_group, GTK_WIDGET (row));
       self->snap_permission_rows = g_list_prepend (self->snap_permission_rows, row);
       added++;
     }
@@ -782,6 +774,34 @@ add_snap_permissions (CcApplicationsPanel *self,
 }
 #endif
 
+static void
+update_sandbox_banner (CcApplicationsPanel *self,
+                       const gchar         *app_id,
+                       gboolean             is_sandboxed)
+{
+  gboolean is_system = FALSE;
+  gboolean show_banner = FALSE;
+  static const gchar *system_apps[] = {
+    "org.gnome.Settings",
+    "org.gnome.Nautilus",
+    "org.gnome.DiskUtility",
+    "org.gnome.Tour",
+    "org.gnome.baobab",
+    "yelp",
+  };
+  gsize i;
+
+  for (i = 0; i < G_N_ELEMENTS (system_apps); i++)
+    {
+      is_system = g_str_equal (system_apps[i], app_id);
+      if (is_system)
+        break;
+    }
+
+  show_banner = !is_sandboxed && !is_system;
+  gtk_widget_set_visible (GTK_WIDGET (self->sandbox_banner), show_banner);
+}
+
 static gint
 add_static_permission_row (CcApplicationsPanel *self,
                            const gchar         *title,
@@ -789,10 +809,10 @@ add_static_permission_row (CcApplicationsPanel *self,
 {
   GtkWidget *row;
 
-  row = g_object_new (CC_TYPE_INFO_ROW,
-                      "title", title,
-                      "info", subtitle,
-                      NULL);
+  row = adw_action_row_new ();
+  adw_preferences_row_set_title (ADW_PREFERENCES_ROW (row), title);
+  adw_action_row_set_subtitle (ADW_ACTION_ROW (row), subtitle);
+  gtk_widget_add_css_class (row, "property");
   gtk_list_box_append (self->builtin_list, row);
 
   return 1;
@@ -801,7 +821,7 @@ add_static_permission_row (CcApplicationsPanel *self,
 static gboolean
 add_static_permissions (CcApplicationsPanel *self,
                         GAppInfo            *info,
-                        const gchar         *app_id)
+                        const gchar         *portal_app_id)
 {
   g_autoptr(GKeyFile) keyfile = NULL;
   g_auto(GStrv) sockets = NULL;
@@ -809,11 +829,19 @@ add_static_permissions (CcApplicationsPanel *self,
   g_auto(GStrv) shared = NULL;
   g_auto(GStrv) filesystems = NULL;
   g_autofree gchar *str = NULL;
+  g_autofree gchar *app_id = NULL;
   gint added = 0;
   g_autofree gchar *text = NULL;
+  g_autofree gchar *static_permissions_number = NULL;
+  gboolean is_sandboxed, is_snap = FALSE;
 
-  if (app_id && !g_str_has_prefix (app_id, PORTAL_SNAP_PREFIX))
-    keyfile = get_flatpak_metadata (app_id);
+  is_snap = portal_app_id && g_str_has_prefix (portal_app_id, PORTAL_SNAP_PREFIX);
+  if (portal_app_id && !is_snap)
+    keyfile = get_flatpak_metadata (portal_app_id);
+
+  is_sandboxed = (keyfile != NULL) || is_snap;
+  app_id = get_app_id (info);
+  update_sandbox_banner (self, app_id, is_sandboxed);
   if (keyfile == NULL)
     return FALSE;
 
@@ -847,8 +875,15 @@ add_static_permissions (CcApplicationsPanel *self,
   if (str && g_str_equal (str, "talk"))
     added += add_static_permission_row (self, _("Settings"), _("Can change settings"));
 
-  text = g_strdup_printf (_("%s has the following permissions built-in. These cannot be altered. If you are concerned about these permissions, consider removing this application."), g_app_info_get_display_name (info));
-  adw_preferences_group_set_description (self->builtin_group, text);
+  text = g_strdup_printf (_("<b>%s</b> requires access to the following system resources. To stop this access, the app must be removed."), g_app_info_get_display_name (info));
+  adw_preferences_page_set_description (self->builtin_page, text);
+
+  static_permissions_number = g_strdup_printf (g_dngettext (GETTEXT_PACKAGE,
+                                                            "%u permission",
+                                                            "%u permissions",
+                                                            added),
+                                               added);
+  cc_list_row_set_secondary_label (self->builtin_row, static_permissions_number);
 
   return added > 0;
 }
@@ -856,7 +891,7 @@ add_static_permissions (CcApplicationsPanel *self,
 static void
 remove_static_permissions (CcApplicationsPanel *self)
 {
-  listbox_remove_all (self->builtin_list);
+  gtk_list_box_remove_all (self->builtin_list);
 }
 
 /* --- header section --- */
@@ -878,7 +913,7 @@ update_header_section (CcApplicationsPanel *self,
 /* --- gintegration section --- */
 
 static void
-update_integration_section (CcApplicationsPanel *self,
+update_permissions_group (CcApplicationsPanel *self,
                             GAppInfo            *info)
 {
   g_autofree gchar *app_id = get_app_id (info);
@@ -888,20 +923,20 @@ update_integration_section (CcApplicationsPanel *self,
 
   disabled = g_settings_get_boolean (self->search_settings, "disable-external");
   get_search_enabled (self, app_id, &set, &allowed);
-  cc_toggle_row_set_allowed (self->search, allowed);
-  gtk_widget_set_visible (GTK_WIDGET (self->search), set && !disabled);
-  gtk_widget_set_visible (GTK_WIDGET (self->no_search), set && disabled);
+  adw_switch_row_set_active (self->search_row, allowed);
+  gtk_widget_set_visible (GTK_WIDGET (self->search_row), set && !disabled);
+  gtk_widget_set_visible (GTK_WIDGET (self->no_search_row), set && disabled);
 
   if (app_id != NULL)
     {
       g_autofree gchar *desktop_id = g_strconcat (app_id, ".desktop", NULL);
       get_shortcuts_allowed (self, desktop_id, &set, &allowed);
-      gtk_widget_set_visible (GTK_WIDGET (self->shortcuts), set);
-      cc_toggle_row_set_allowed (self->shortcuts, allowed);
+      gtk_widget_set_visible (GTK_WIDGET (self->shortcuts_row), set);
+      adw_switch_row_set_active (self->shortcuts_row, allowed);
     }
   else
     {
-      gtk_widget_hide (GTK_WIDGET (self->shortcuts));
+      gtk_widget_set_visible (GTK_WIDGET (self->shortcuts_row), FALSE);
     }
 
 #ifdef HAVE_SNAP
@@ -912,78 +947,78 @@ update_integration_section (CcApplicationsPanel *self,
     {
       g_clear_object (&self->notification_settings);
       get_notification_allowed (self, portal_app_id, &set, &allowed);
-      cc_toggle_row_set_allowed (self->notification, allowed);
-      gtk_widget_set_visible (GTK_WIDGET (self->notification), set);
+      adw_switch_row_set_active (self->notifications_row, allowed);
+      gtk_widget_set_visible (GTK_WIDGET (self->notifications_row), set);
       has_any |= set;
 
       get_background_allowed (self, portal_app_id, &set, &allowed);
-      cc_toggle_row_set_allowed (self->background, allowed);
-      gtk_widget_set_visible (GTK_WIDGET (self->background), set);
+      adw_switch_row_set_active (self->background_row, allowed);
+      gtk_widget_set_visible (GTK_WIDGET (self->background_row), set);
       has_any |= set;
 
       get_wallpaper_allowed (self, portal_app_id, &set, &allowed);
-      cc_toggle_row_set_allowed (self->wallpaper, allowed);
-      gtk_widget_set_visible (GTK_WIDGET (self->wallpaper), set);
+      adw_switch_row_set_active (self->wallpaper_row, allowed);
+      gtk_widget_set_visible (GTK_WIDGET (self->wallpaper_row), set);
       has_any |= set;
 
       get_screenshot_allowed (self, portal_app_id, &set, &allowed);
-      cc_toggle_row_set_allowed (self->screenshot, allowed);
-      gtk_widget_set_visible (GTK_WIDGET (self->screenshot), set);
+      adw_switch_row_set_active (self->screenshots_row, allowed);
+      gtk_widget_set_visible (GTK_WIDGET (self->screenshots_row), set);
       has_any |= set;
 
       disabled = g_settings_get_boolean (self->privacy_settings, "disable-sound-output");
       get_device_allowed (self, "speakers", portal_app_id, &set, &allowed);
-      cc_toggle_row_set_allowed (self->sound, allowed);
-      gtk_widget_set_visible (GTK_WIDGET (self->sound), set && !disabled);
-      gtk_widget_set_visible (GTK_WIDGET (self->no_sound), set && disabled);
+      adw_switch_row_set_active (self->sounds_row, allowed);
+      gtk_widget_set_visible (GTK_WIDGET (self->sounds_row), set && !disabled);
+      gtk_widget_set_visible (GTK_WIDGET (self->no_sounds_row), set && disabled);
 
       disabled = g_settings_get_boolean (self->privacy_settings, "disable-camera");
       get_device_allowed (self, "camera", portal_app_id, &set, &allowed);
-      cc_toggle_row_set_allowed (self->camera, allowed);
-      gtk_widget_set_visible (GTK_WIDGET (self->camera), set && !disabled);
-      gtk_widget_set_visible (GTK_WIDGET (self->no_camera), set && disabled);
+      adw_switch_row_set_active (self->camera_row, allowed);
+      gtk_widget_set_visible (GTK_WIDGET (self->camera_row), set && !disabled);
+      gtk_widget_set_visible (GTK_WIDGET (self->no_camera_row), set && disabled);
       has_any |= set;
 
       disabled = g_settings_get_boolean (self->privacy_settings, "disable-microphone");
       get_device_allowed (self, "microphone", portal_app_id, &set, &allowed);
-      cc_toggle_row_set_allowed (self->microphone, allowed);
-      gtk_widget_set_visible (GTK_WIDGET (self->microphone), set && !disabled);
-      gtk_widget_set_visible (GTK_WIDGET (self->no_microphone), set && disabled);
+      adw_switch_row_set_active (self->microphone_row, allowed);
+      gtk_widget_set_visible (GTK_WIDGET (self->microphone_row), set && !disabled);
+      gtk_widget_set_visible (GTK_WIDGET (self->no_microphone_row), set && disabled);
       has_any |= set;
 
       disabled = !g_settings_get_boolean (self->location_settings, "enabled");
       get_location_allowed (self, portal_app_id, &set, &allowed);
-      cc_toggle_row_set_allowed (self->location, allowed);
-      gtk_widget_set_visible (GTK_WIDGET (self->location), set && !disabled);
-      gtk_widget_set_visible (GTK_WIDGET (self->no_location), set && disabled);
+      adw_switch_row_set_active (self->location_row, allowed);
+      gtk_widget_set_visible (GTK_WIDGET (self->location_row), set && !disabled);
+      gtk_widget_set_visible (GTK_WIDGET (self->no_location_row), set && disabled);
       has_any |= set;
 
-    #ifdef HAVE_SNAP
+#ifdef HAVE_SNAP
       has_any |= add_snap_permissions (self, info, portal_app_id);
-    #endif
+#endif
     }
   else
     {
       g_set_object (&self->notification_settings, get_notification_settings (app_id));
       get_notification_allowed (self, app_id, &set, &allowed);
-      cc_toggle_row_set_allowed (self->notification, allowed);
-      gtk_widget_set_visible (GTK_WIDGET (self->notification), set);
+      adw_switch_row_set_active (self->notifications_row, allowed);
+      gtk_widget_set_visible (GTK_WIDGET (self->notifications_row), set);
       has_any |= set;
 
-      gtk_widget_hide (GTK_WIDGET (self->background));
-      gtk_widget_hide (GTK_WIDGET (self->wallpaper));
-      gtk_widget_hide (GTK_WIDGET (self->screenshot));
-      gtk_widget_hide (GTK_WIDGET (self->sound));
-      gtk_widget_hide (GTK_WIDGET (self->no_sound));
-      gtk_widget_hide (GTK_WIDGET (self->camera));
-      gtk_widget_hide (GTK_WIDGET (self->no_camera));
-      gtk_widget_hide (GTK_WIDGET (self->microphone));
-      gtk_widget_hide (GTK_WIDGET (self->no_microphone));
-      gtk_widget_hide (GTK_WIDGET (self->location));
-      gtk_widget_hide (GTK_WIDGET (self->no_location));
+      gtk_widget_set_visible (GTK_WIDGET (self->background_row), FALSE);
+      gtk_widget_set_visible (GTK_WIDGET (self->wallpaper_row), FALSE);
+      gtk_widget_set_visible (GTK_WIDGET (self->screenshots_row), FALSE);
+      gtk_widget_set_visible (GTK_WIDGET (self->sounds_row), FALSE);
+      gtk_widget_set_visible (GTK_WIDGET (self->no_sounds_row), FALSE);
+      gtk_widget_set_visible (GTK_WIDGET (self->camera_row), FALSE);
+      gtk_widget_set_visible (GTK_WIDGET (self->no_camera_row), FALSE);
+      gtk_widget_set_visible (GTK_WIDGET (self->microphone_row), FALSE);
+      gtk_widget_set_visible (GTK_WIDGET (self->no_microphone_row), FALSE);
+      gtk_widget_set_visible (GTK_WIDGET (self->location_row), FALSE);
+      gtk_widget_set_visible (GTK_WIDGET (self->no_location_row), FALSE);
     }
 
-  gtk_widget_set_visible (GTK_WIDGET (self->integration_section), has_any);
+  gtk_widget_set_visible (GTK_WIDGET (self->permissions_group), has_any);
 }
 
 /* --- handler section --- */
@@ -993,15 +1028,11 @@ unset_cb (CcApplicationsPanel *self,
           GtkButton           *button)
 {
   const gchar *type;
-  GtkListBoxRow *selected;
-  GAppInfo *info;
-
-  selected = gtk_list_box_get_selected_row (self->sidebar_listbox);
-  info = cc_applications_row_get_info (CC_APPLICATIONS_ROW (selected));
 
   type = (const gchar *)g_object_get_data (G_OBJECT (button), "type");
 
-  g_app_info_remove_supports_type (info, type, NULL);
+  g_app_info_remove_supports_type (self->current_app_info, type, NULL);
+  update_handler_dialog (self, self->current_app_info);
 }
 
 static void
@@ -1020,16 +1051,15 @@ add_scheme (CcApplicationsPanel *self,
   adw_preferences_row_set_title (ADW_PREFERENCES_ROW (row), title);
 
   button = gtk_button_new_from_icon_name ("edit-delete-symbolic");
+  gtk_widget_set_tooltip_text (button, _("Remove Link Type"));
   gtk_widget_set_valign (button, GTK_ALIGN_CENTER);
   gtk_widget_set_halign (button, GTK_ALIGN_END);
   gtk_widget_add_css_class (button, "flat");
-  gtk_widget_add_css_class (button, "circular");
   adw_action_row_add_suffix (ADW_ACTION_ROW (row), button);
-  adw_action_row_set_activatable_widget (ADW_ACTION_ROW (row), button);
   g_object_set_data_full (G_OBJECT (button), "type", g_strdup (type), g_free);
   g_signal_connect_object (button, "clicked", G_CALLBACK (unset_cb), self, G_CONNECT_SWAPPED);
 
-  gtk_widget_show (GTK_WIDGET (self->handler_link_group));
+  gtk_widget_set_visible (GTK_WIDGET (self->handler_link_group), TRUE);
   adw_preferences_group_add (self->handler_link_group, GTK_WIDGET (row));
 
   self->link_handler_rows = g_list_prepend (self->link_handler_rows, row);
@@ -1052,16 +1082,15 @@ add_file_type (CcApplicationsPanel *self,
   adw_action_row_set_subtitle (ADW_ACTION_ROW (row), glob ? glob : "");
 
   button = gtk_button_new_from_icon_name ("edit-delete-symbolic");
+  gtk_widget_set_tooltip_text (button, _("Remove File Type"));
   gtk_widget_set_valign (button, GTK_ALIGN_CENTER);
   gtk_widget_set_halign (button, GTK_ALIGN_END);
   gtk_widget_add_css_class (button, "flat");
-  gtk_widget_add_css_class (button, "circular");
   adw_action_row_add_suffix (ADW_ACTION_ROW (row), button);
-  adw_action_row_set_activatable_widget (ADW_ACTION_ROW (row), button);
   g_object_set_data_full (G_OBJECT (button), "type", g_strdup (type), g_free);
   g_signal_connect_object (button, "clicked", G_CALLBACK (unset_cb), self, G_CONNECT_SWAPPED);
 
-  gtk_widget_show (GTK_WIDGET (self->handler_file_group));
+  gtk_widget_set_visible (GTK_WIDGET (self->handler_file_group), TRUE);
   adw_preferences_group_add (self->handler_file_group, GTK_WIDGET (row));
 
   self->file_handler_rows = g_list_prepend (self->file_handler_rows, row);
@@ -1071,7 +1100,7 @@ static void
 add_handler_row (CcApplicationsPanel *self,
                  const gchar         *type)
 {
-  gtk_widget_show (GTK_WIDGET (self->handler_row));
+  gtk_widget_set_visible (GTK_WIDGET (self->handler_row), TRUE);
 
   if (g_content_type_is_a (type, "x-scheme-handler/*"))
     add_scheme (self, type);
@@ -1106,15 +1135,10 @@ app_info_recommended_for (GAppInfo    *info,
 static void
 handler_reset_cb (CcApplicationsPanel *self)
 {
-  GtkListBoxRow *selected;
-  GAppInfo *info;
   const gchar **types;
   gint i;
 
-  selected = gtk_list_box_get_selected_row (self->sidebar_listbox);
-  info = cc_applications_row_get_info (CC_APPLICATIONS_ROW (selected));
-
-  types = g_app_info_get_supported_types (info);
+  types = g_app_info_get_supported_types (self->current_app_info);
   if (types == NULL || types[0] == NULL)
     return;
 
@@ -1122,10 +1146,11 @@ handler_reset_cb (CcApplicationsPanel *self)
   for (i = 0; types[i]; i++)
     {
       gchar *ctype = g_content_type_from_mime_type (types[i]);
-      g_app_info_add_supports_type (info, ctype, NULL);
+      g_app_info_add_supports_type (self->current_app_info, ctype, NULL);
     }
   g_signal_handler_unblock (self->monitor, self->monitor_id);
   g_signal_emit_by_name (self->monitor, "changed");
+  update_handler_dialog(self, self->current_app_info);
 }
 
 static void
@@ -1154,9 +1179,9 @@ update_handler_dialog (CcApplicationsPanel *self,
 
   remove_all_handler_rows (self);
 
-  gtk_widget_hide (GTK_WIDGET (self->handler_row));
-  gtk_widget_hide (GTK_WIDGET (self->handler_file_group));
-  gtk_widget_hide (GTK_WIDGET (self->handler_link_group));
+  gtk_widget_set_visible (GTK_WIDGET (self->handler_row), FALSE);
+  gtk_widget_set_visible (GTK_WIDGET (self->handler_file_group), FALSE);
+  gtk_widget_set_visible (GTK_WIDGET (self->handler_link_group), FALSE);
 
   types = g_app_info_get_supported_types (info);
   if (types == NULL || types[0] == NULL)
@@ -1164,7 +1189,7 @@ update_handler_dialog (CcApplicationsPanel *self,
 
   hash = g_hash_table_new_full (g_str_hash, g_str_equal, NULL, g_free);
 
-  gtk_widget_set_sensitive (GTK_WIDGET (self->handler_reset), FALSE);
+  gtk_widget_set_sensitive (GTK_WIDGET (self->handler_reset_button_row), FALSE);
   for (i = 0; types[i]; i++)
     {
       g_autofree gchar *ctype = g_content_type_from_mime_type (types[i]);
@@ -1174,7 +1199,7 @@ update_handler_dialog (CcApplicationsPanel *self,
 
       if (!app_info_recommended_for (info, ctype))
         {
-          gtk_widget_set_sensitive (GTK_WIDGET (self->handler_reset), TRUE);
+          gtk_widget_set_sensitive (GTK_WIDGET (self->handler_reset_button_row), TRUE);
           continue;
         }
 
@@ -1186,70 +1211,73 @@ update_handler_dialog (CcApplicationsPanel *self,
 
   if (n_associations > 0)
     {
-      g_autofree gchar *subtitle = NULL;
+      g_autofree gchar *types_number = NULL;
 
-      subtitle = g_strdup_printf (g_dngettext (GETTEXT_PACKAGE,
-                                               "%u file and link type that is opened by the app",
-                                               "%u file and link types that are opened by the app",
-                                               n_associations),
-                                  n_associations);
-      adw_action_row_set_subtitle (ADW_ACTION_ROW (self->handler_row), subtitle);
+      types_number = g_strdup_printf (g_dngettext (GETTEXT_PACKAGE,
+                                                   "%u type",
+                                                   "%u types",
+                                                   n_associations),
+                                      n_associations);
+      cc_list_row_set_secondary_label (self->handler_row, types_number);
     }
 
-  header_title = g_strdup_printf (_("<b>%s</b> is used to open the following types of files and links."),
+  header_title = g_strdup_printf (_("<b>%s</b> is used to open the following types of files and links"),
                                   g_app_info_get_display_name (info));
-  gtk_label_set_markup (self->handler_title_label, header_title);
+  adw_preferences_page_set_description (self->handler_page, header_title);
 }
 
 /* --- usage section --- */
 
 static void
-on_builtin_row_activated_cb (GtkListBoxRow       *row,
-                             CcApplicationsPanel *self)
+on_items_changed_cb (GListModel *list,
+                  guint       position,
+                  guint       removed,
+                  guint       added,
+                  gpointer    data)
 {
-  CcShell *shell = cc_panel_get_shell (CC_PANEL (self));
+  CcApplicationsPanel *self = data;
 
-  gtk_window_set_transient_for (GTK_WINDOW (self->builtin_dialog),
-                                GTK_WINDOW (cc_shell_get_toplevel (shell)));
-  gtk_window_present (GTK_WINDOW (self->builtin_dialog));
+  if (g_list_model_get_n_items (list) == 0) {
+    gtk_stack_set_visible_child_name (self->main_page_stack, "no-search-results-page");
+  }
+  else if (g_list_model_get_n_items (self->app_model) == 0) {
+    gtk_stack_set_visible_child_name (self->main_page_stack, "no-apps-found-page");
+    gtk_widget_set_visible (GTK_WIDGET (self->app_search_entry), FALSE);
+  }
+#ifdef HAVE_MALCONTENT
+  else if (!self->app_filter) {
+    gtk_stack_set_visible_child_name (self->main_page_stack, "malcontent-not-found-page");
+    gtk_widget_set_visible (GTK_WIDGET (self->app_search_entry), FALSE);
+  }
+#endif
+  else {
+    gtk_stack_set_visible_child_name (self->main_page_stack, "apps-page");
+  }
 }
 
 static void
-on_handler_row_activated_cb (GtkListBoxRow       *row,
-                             CcApplicationsPanel *self)
+update_storage_page (CcApplicationsPanel *self,
+                     GAppInfo            *info)
 {
-  CcShell *shell = cc_panel_get_shell (CC_PANEL (self));
+  g_autofree gchar *storage_page_description = NULL;
 
-  gtk_window_set_transient_for (GTK_WINDOW (self->handler_dialog),
-                                GTK_WINDOW (cc_shell_get_toplevel (shell)));
-  gtk_window_present (GTK_WINDOW (self->handler_dialog));
-}
-
-static void
-on_storage_row_activated_cb (GtkListBoxRow       *row,
-                             CcApplicationsPanel *self)
-{
-  CcShell *shell = cc_panel_get_shell (CC_PANEL (self));
-
-  gtk_window_set_transient_for (GTK_WINDOW (self->storage_dialog),
-                                GTK_WINDOW (cc_shell_get_toplevel (shell)));
-  gtk_window_present (GTK_WINDOW (self->storage_dialog));
+  /* TRANSLATORS: %s is an app name. */
+  storage_page_description = g_strdup_printf (_("How much disk space <b>%s</b> is occupying with app data and caches"),
+                                              g_app_info_get_display_name (info));
+  adw_preferences_page_set_description (self->storage_page, storage_page_description);
 }
 
 static void
 update_total_size (CcApplicationsPanel *self)
 {
   g_autofree gchar *formatted_size = NULL;
-  g_autofree gchar *subtitle = NULL;
   guint64 total;
 
   total = self->app_size + self->data_size + self->cache_size;
   formatted_size = g_format_size (total);
-  g_object_set (self->total, "info", formatted_size, NULL);
+  adw_action_row_set_subtitle (self->storage_page_total_row, formatted_size);
 
-  /* Translators: '%s' is the formatted size, e.g. "26.2 MB" */
-  subtitle = g_strdup_printf (_("%s of disk space used."), formatted_size);
-  g_object_set (self->storage, "subtitle", subtitle, NULL);
+  cc_list_row_set_secondary_label (self->storage_row, formatted_size);
 }
 
 static void
@@ -1271,9 +1299,9 @@ set_cache_size (GObject      *source,
   self->cache_size = size;
 
   formatted_size = g_format_size (self->cache_size);
-  g_object_set (self->cache, "info", formatted_size, NULL);
+  adw_action_row_set_subtitle (self->storage_page_cache_row, formatted_size);
 
-  gtk_widget_set_sensitive (GTK_WIDGET (self->clear_cache_button), self->cache_size > 0);
+  gtk_widget_set_sensitive (GTK_WIDGET (self->clear_cache_button_row), self->cache_size > 0);
 
   update_total_size (self);
 }
@@ -1283,7 +1311,9 @@ update_cache_row (CcApplicationsPanel *self,
                   const gchar         *app_id)
 {
   g_autoptr(GFile) dir = get_flatpak_app_dir (app_id, "cache");
-  g_object_set (self->cache, "info", "...", NULL);
+
+  adw_action_row_set_subtitle (self->storage_page_cache_row, "…");
+
   file_size_async (dir, cc_panel_get_cancellable (CC_PANEL (self)), set_cache_size, self);
 }
 
@@ -1306,7 +1336,7 @@ set_data_size (GObject      *source,
   self->data_size = size;
 
   formatted_size = g_format_size (self->data_size);
-  g_object_set (self->data, "info", formatted_size, NULL);
+  adw_action_row_set_subtitle (self->storage_page_data_row, formatted_size);
 
   update_total_size (self);
 }
@@ -1317,7 +1347,8 @@ update_data_row (CcApplicationsPanel *self,
 {
   g_autoptr(GFile) dir = get_flatpak_app_dir (app_id, "data");
 
-  g_object_set (self->data, "info", "...", NULL);
+  adw_action_row_set_subtitle (self->storage_page_data_row, "…");
+
   file_size_async (dir, cc_panel_get_cancellable (CC_PANEL (self)), set_data_size, self);
 }
 
@@ -1361,8 +1392,10 @@ update_app_row (CcApplicationsPanel *self,
     self->app_size = get_snap_app_size (app_id + strlen (PORTAL_SNAP_PREFIX));
   else
     self->app_size = get_flatpak_app_size (app_id);
+
   formatted_size = g_format_size (self->app_size);
-  g_object_set (self->app, "info", formatted_size, NULL);
+  adw_action_row_set_subtitle (self->storage_page_app_row, formatted_size);
+
   update_total_size (self);
 }
 
@@ -1370,7 +1403,7 @@ static void
 update_app_sizes (CcApplicationsPanel *self,
                   const gchar         *app_id)
 {
-  gtk_widget_set_sensitive (GTK_WIDGET (self->clear_cache_button), FALSE);
+  gtk_widget_set_sensitive (GTK_WIDGET (self->clear_cache_button_row), FALSE);
 
   self->app_size = self->data_size = self->cache_size = 0;
 
@@ -1391,9 +1424,11 @@ update_usage_section (CcApplicationsPanel *self,
 
   remove_static_permissions (self);
   has_builtin = add_static_permissions (self, info, portal_app_id);
-  gtk_widget_set_visible (GTK_WIDGET (self->builtin), has_builtin);
+  gtk_widget_set_visible (GTK_WIDGET (self->required_permissions_group), has_builtin);
 
-  gtk_widget_set_visible (GTK_WIDGET (self->usage_section), portal_app_id || has_builtin);
+  gtk_widget_set_visible (GTK_WIDGET (self->general_group), portal_app_id || has_builtin);
+
+  update_storage_page (self, info);
 }
 
 /* --- panel setup --- */
@@ -1406,44 +1441,66 @@ update_panel (CcApplicationsPanel *self,
 
   if (self->perm_store == NULL)
     {
-      g_message ("No permissions store proxy yet, come back later");
+      /* Async permission store not initialized, row will be re-activated in the callback */
+      self->perm_store_pending_row = row;
       return;
     }
 
   if (row == NULL)
     {
-      adw_window_title_set_title (self->header_title, _("Applications"));
-      gtk_stack_set_visible_child (self->stack, self->empty_box);
-      gtk_widget_hide (GTK_WIDGET (GTK_WIDGET (self->view_details_button)));
+      g_message ("No app selected, try again");
       return;
     }
 
   info = cc_applications_row_get_info (CC_APPLICATIONS_ROW (row));
 
-  adw_window_title_set_title (self->header_title, g_app_info_get_display_name (info));
-  gtk_stack_set_visible_child (self->stack, self->settings_box);
+  adw_navigation_page_set_title (self->app_settings_page,
+                                 g_app_info_get_display_name (info));
+  cc_panel_push_subpage (CC_PANEL (self), self->app_settings_page);
   gtk_widget_set_visible (GTK_WIDGET (self->view_details_button), gnome_software_is_installed ());
 
   g_clear_pointer (&self->current_app_id, g_free);
   g_clear_pointer (&self->current_portal_app_id, g_free);
 
   update_header_section (self, info);
-  update_integration_section (self, info);
+  update_permissions_group (self, info);
   update_handler_dialog (self, info);
   update_usage_section (self, info);
 
   g_set_object (&self->current_app_info, info);
   self->current_app_id = get_app_id (info);
   self->current_portal_app_id = get_portal_app_id (info);
+
+  /* Don't show the "Open" button for Settings itself. */
+  gtk_widget_set_visible (GTK_WIDGET (self->launch_button),
+                          g_strcmp0 (self->current_app_id, APPLICATION_ID) != 0);
+}
+
+
+static gint
+compare_rows (gconstpointer  a,
+              gconstpointer  b,
+              gpointer       data)
+{
+  GAppInfo *item1 = (GAppInfo *) a;
+  GAppInfo *item2 = (GAppInfo *) b;
+
+  g_autofree gchar *key1 = NULL;
+  g_autofree gchar *key2 = NULL;
+
+  key1 = g_utf8_casefold (g_app_info_get_display_name (item1), -1);
+  key2 = g_utf8_casefold (g_app_info_get_display_name (item2), -1);
+
+  return g_utf8_collate (key1, key2);
 }
 
 static void
 populate_applications (CcApplicationsPanel *self)
 {
-  g_autolist(GObject) infos = NULL;
+  g_autolist(GAppInfo) infos = NULL;
   GList *l;
 
-  listbox_remove_all (self->sidebar_listbox);
+  g_list_store_remove_all (G_LIST_STORE (self->app_model));
 #ifdef HAVE_MALCONTENT
   g_signal_handler_block (self->manager, self->app_filter_id);
 #endif
@@ -1453,8 +1510,6 @@ populate_applications (CcApplicationsPanel *self)
   for (l = infos; l; l = l->next)
     {
       GAppInfo *info = l->data;
-      GtkWidget *row;
-      g_autofree gchar *id = NULL;
 
       if (!g_app_info_should_show (info))
         continue;
@@ -1464,46 +1519,29 @@ populate_applications (CcApplicationsPanel *self)
         continue;
 #endif
 
-      row = GTK_WIDGET (cc_applications_row_new (info));
-      gtk_list_box_insert (self->sidebar_listbox, row, -1);
-
-      id = get_app_id (info);
-      if (g_strcmp0 (id, self->current_app_id) == 0)
-        gtk_list_box_select_row (self->sidebar_listbox, GTK_LIST_BOX_ROW (row));
+      g_list_store_insert_sorted (G_LIST_STORE (self->app_model), info, compare_rows, NULL);
     }
 #ifdef HAVE_MALCONTENT
   g_signal_handler_unblock (self->manager, self->app_filter_id);
 #endif
 }
 
-static gint
-compare_rows (GtkListBoxRow *row1,
-              GtkListBoxRow *row2,
-              gpointer       data)
-{
-  const gchar *key1 = cc_applications_row_get_sort_key (CC_APPLICATIONS_ROW (row1));
-  const gchar *key2 = cc_applications_row_get_sort_key (CC_APPLICATIONS_ROW (row2));
-
-  return strcmp (key1, key2);
-}
-
 static gboolean
-filter_sidebar_rows (GtkListBoxRow *row,
-                     gpointer       data)
+filter_app_rows (GObject   *item,
+                 gpointer   data)
 {
   CcApplicationsPanel *self = CC_APPLICATIONS_PANEL (data);
   g_autofree gchar *app_name = NULL;
   g_autofree gchar *search_text = NULL;
   const gchar *text;
-  GAppInfo *info;
+  GAppInfo *info = G_APP_INFO (item);
 
-  text = gtk_editable_get_text (GTK_EDITABLE (self->sidebar_search_entry));
+  text = gtk_editable_get_text (GTK_EDITABLE (self->app_search_entry));
 
   /* Only filter after the second character */
   if (g_utf8_strlen (text, -1) < 2)
     return TRUE;
 
-  info = cc_applications_row_get_info (CC_APPLICATIONS_ROW (row));
   app_name = cc_util_normalize_casefold_and_unaccent (g_app_info_get_name (info));
   search_text = cc_util_normalize_casefold_and_unaccent (text);
 
@@ -1531,7 +1569,6 @@ row_activated_cb (CcApplicationsPanel *self,
                   GtkListBoxRow       *row)
 {
   update_panel (self, row);
-  g_signal_emit_by_name (self, "sidebar-activated");
 }
 
 static void
@@ -1554,16 +1591,20 @@ on_perm_store_ready (GObject      *source_object,
 
   self->perm_store = proxy;
 
-  update_panel (self, gtk_list_box_get_selected_row (self->sidebar_listbox));
+  if (self->perm_store_pending_row)
+    g_signal_emit_by_name (self->perm_store_pending_row, "activate");
+
+  self->perm_store_pending_row = NULL;
 }
 
 static void
 select_app (CcApplicationsPanel *self,
-            const gchar         *app_id)
+            const gchar         *app_id,
+            gboolean             emit_activate)
 {
   GtkWidget *child;
 
-  for (child = gtk_widget_get_first_child (GTK_WIDGET (self->sidebar_listbox));
+  for (child = gtk_widget_get_first_child (GTK_WIDGET (self->app_listbox));
        child;
        child = gtk_widget_get_next_sibling (child))
     {
@@ -1571,16 +1612,16 @@ select_app (CcApplicationsPanel *self,
       GAppInfo *info = cc_applications_row_get_info (row);
       if (g_str_has_prefix (g_app_info_get_id (info), app_id))
         {
-          gtk_list_box_select_row (self->sidebar_listbox, GTK_LIST_BOX_ROW (row));
-          g_signal_emit_by_name (row, "activate");
+          gtk_list_box_select_row (self->app_listbox, GTK_LIST_BOX_ROW (row));
+          if (emit_activate)
+            g_signal_emit_by_name (row, "activate");
           break;
         }
     }
 }
 
 static void
-on_launch_button_clicked_cb (GtkButton           *button,
-                             CcApplicationsPanel *self)
+on_launch_button_clicked_cb (CcApplicationsPanel *self)
 {
   g_autoptr(GdkAppLaunchContext) context = NULL;
   g_autoptr(GError) error = NULL;
@@ -1598,44 +1639,46 @@ on_launch_button_clicked_cb (GtkButton           *button,
                      &error);
 
   if (error)
-    g_warning ("Error launching application: %s", error->message);
+    g_warning ("Error launching app: %s", error->message);
 }
 
 static void
-on_sidebar_search_entry_activated_cb (CcApplicationsPanel *self)
+on_app_search_entry_activated_cb (CcApplicationsPanel *self)
 {
   GtkListBoxRow *row;
 
-  row = gtk_list_box_get_row_at_y (self->sidebar_listbox, 0);
+  row = gtk_list_box_get_row_at_y (self->app_listbox, 0);
 
   if (!row)
     return;
 
   /* Show the app */
-  gtk_list_box_select_row (self->sidebar_listbox, row);
+  gtk_list_box_select_row (self->app_listbox, row);
   g_signal_emit_by_name (row, "activate");
 
   /* Cleanup the entry */
-  gtk_editable_set_text (GTK_EDITABLE (self->sidebar_search_entry), "");
-  gtk_widget_grab_focus (GTK_WIDGET (self->sidebar_search_entry));
+  gtk_editable_set_text (GTK_EDITABLE (self->app_search_entry), "");
+  gtk_widget_grab_focus (GTK_WIDGET (self->app_search_entry));
 }
 
 static void
-on_sidebar_search_entry_search_changed_cb (CcApplicationsPanel *self)
+on_app_search_entry_search_changed_cb (CcApplicationsPanel *self)
 {
-  gtk_list_box_invalidate_filter (self->sidebar_listbox);
+  gtk_filter_changed (self->filter, GTK_FILTER_CHANGE_DIFFERENT);
 }
 
 static void
-on_sidebar_search_entry_search_stopped_cb (CcApplicationsPanel *self)
+on_app_search_entry_search_stopped_cb (CcApplicationsPanel *self)
 {
-  gtk_editable_set_text (GTK_EDITABLE (self->sidebar_search_entry), "");
+  gtk_editable_set_text (GTK_EDITABLE (self->app_search_entry), "");
 }
 
 static void
 cc_applications_panel_dispose (GObject *object)
 {
   CcApplicationsPanel *self = CC_APPLICATIONS_PANEL (object);
+
+  g_clear_pointer (&self->sandbox_info_button, gtk_widget_unparent);
 
   remove_all_handler_rows (self);
 #ifdef HAVE_SNAP
@@ -1661,6 +1704,7 @@ cc_applications_panel_finalize (GObject *object)
 
   g_clear_object (&self->manager);
 #endif
+  g_clear_object (&self->media_handling_settings);
   g_clear_object (&self->notification_settings);
   g_clear_object (&self->location_settings);
   g_clear_object (&self->privacy_settings);
@@ -1702,7 +1746,7 @@ cc_applications_panel_set_property (GObject      *object,
                            (gchar *)g_variant_get_type (v));
               g_variant_unref (v);
 
-              select_app (CC_APPLICATIONS_PANEL (object), first_arg);
+              select_app (CC_APPLICATIONS_PANEL (object), first_arg, TRUE);
             }
 
           return;
@@ -1715,86 +1759,75 @@ cc_applications_panel_set_property (GObject      *object,
 static void
 cc_applications_panel_constructed (GObject *object)
 {
-  CcApplicationsPanel *self = CC_APPLICATIONS_PANEL (object);
-  GtkListBoxRow *row;
-
   G_OBJECT_CLASS (cc_applications_panel_parent_class)->constructed (object);
-
-  /* Select the first row */
-  row = gtk_list_box_get_row_at_index (self->sidebar_listbox, 0);
-  gtk_list_box_select_row (self->sidebar_listbox, row);
-}
-
-static GtkWidget*
-cc_applications_panel_get_sidebar_widget (CcPanel *panel)
-{
-  CcApplicationsPanel *self = CC_APPLICATIONS_PANEL (panel);
-  return GTK_WIDGET (self->sidebar_box);
 }
 
 static void
 cc_applications_panel_class_init (CcApplicationsPanelClass *klass)
 {
-  CcPanelClass *panel_class = CC_PANEL_CLASS (klass);
   GObjectClass *object_class = G_OBJECT_CLASS (klass);
   GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
+
+  g_type_ensure (CC_TYPE_DEFAULT_APPS_PAGE);
+  g_type_ensure (CC_TYPE_LIST_ROW);
+  g_type_ensure (CC_TYPE_LIST_ROW_INFO_BUTTON);
+  g_type_ensure (CC_TYPE_REMOVABLE_MEDIA_SETTINGS);
 
   object_class->dispose = cc_applications_panel_dispose;
   object_class->finalize = cc_applications_panel_finalize;
   object_class->constructed = cc_applications_panel_constructed;
   object_class->set_property = cc_applications_panel_set_property;
 
-  panel_class->get_sidebar_widget = cc_applications_panel_get_sidebar_widget;
-
   g_object_class_override_property (object_class, PROP_PARAMETERS, "parameters");
 
   gtk_widget_class_set_template_from_resource (widget_class, "/org/gnome/control-center/applications/cc-applications-panel.ui");
 
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, app);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, storage_page_app_row);
   gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, app_icon_image);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, app_listbox);
   gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, app_name_label);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, builtin);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, builtin_dialog);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, builtin_group);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, app_search_entry);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, app_settings_page);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, required_permissions_group);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, autorun_never_row);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, builtin_row);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, builtin_page);
   gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, builtin_list);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, cache);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, camera);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, clear_cache_button);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, data);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, empty_box);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, handler_dialog);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, storage_page_cache_row);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, camera_row);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, clear_cache_button_row);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, storage_page_data_row);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, default_apps_page);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, handler_page);
   gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, handler_file_group);
   gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, handler_link_group);
   gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, handler_row);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, handler_reset);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, handler_title_label);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, header_title);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, handler_reset_button_row);
   gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, install_button);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, integration_section);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, permissions_group);
   gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, launch_button);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, location);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, microphone);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, no_camera);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, no_location);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, no_microphone);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, no_search);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, no_sound);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, notification);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, background);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, wallpaper);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, screenshot);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, shortcuts);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, sidebar_box);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, sidebar_listbox);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, sidebar_search_entry);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, search);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, settings_box);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, sound);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, stack);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, storage);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, storage_dialog);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, total);
-  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, usage_section);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, location_row);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, main_page_stack);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, microphone_row);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, no_camera_row);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, no_location_row);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, no_microphone_row);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, no_search_row);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, no_sounds_row);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, notifications_row);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, background_row);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, wallpaper_row);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, removable_media_settings);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, sandbox_banner);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, sandbox_info_button);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, screenshots_row);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, shortcuts_row);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, search_row);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, sounds_row);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, storage_row);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, storage_page);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, storage_page_total_row);
+  gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, general_group);
   gtk_widget_class_bind_template_child (widget_class, CcApplicationsPanel, view_details_button);
 
   gtk_widget_class_bind_template_callback (widget_class, camera_cb);
@@ -1811,14 +1844,20 @@ cc_applications_panel_class_init (CcApplicationsPanelClass *klass)
   gtk_widget_class_bind_template_callback (widget_class, clear_cache_cb);
   gtk_widget_class_bind_template_callback (widget_class, open_software_cb);
   gtk_widget_class_bind_template_callback (widget_class, handler_reset_cb);
-  gtk_widget_class_bind_template_callback (widget_class, on_builtin_row_activated_cb);
-  gtk_widget_class_bind_template_callback (widget_class, on_handler_row_activated_cb);
   gtk_widget_class_bind_template_callback (widget_class, on_launch_button_clicked_cb);
-  gtk_widget_class_bind_template_callback (widget_class, on_sidebar_search_entry_activated_cb);
-  gtk_widget_class_bind_template_callback (widget_class, on_sidebar_search_entry_search_changed_cb);
-  gtk_widget_class_bind_template_callback (widget_class, on_sidebar_search_entry_search_stopped_cb);
+  gtk_widget_class_bind_template_callback (widget_class, on_app_search_entry_activated_cb);
+  gtk_widget_class_bind_template_callback (widget_class, on_app_search_entry_search_changed_cb);
+  gtk_widget_class_bind_template_callback (widget_class, on_app_search_entry_search_stopped_cb);
+}
 
-  gtk_widget_class_bind_template_callback (widget_class, on_storage_row_activated_cb);}
+static GtkWidget *
+app_row_new (gpointer item,
+             gpointer user_data)
+{
+  GAppInfo *info = item;
+
+  return GTK_WIDGET (cc_applications_row_new (info));
+}
 
 static void
 cc_applications_panel_init (CcApplicationsPanel *self)
@@ -1830,14 +1869,11 @@ cc_applications_panel_init (CcApplicationsPanel *self)
 
   g_resources_register (cc_applications_get_resource ());
 
-  g_type_ensure(CC_TYPE_TOGGLE_ROW);
-  g_type_ensure(CC_TYPE_INFO_ROW);
-
   gtk_widget_init_template (GTK_WIDGET (self));
 
   gtk_widget_set_visible (GTK_WIDGET (self->install_button), gnome_software_is_installed ());
 
-  g_signal_connect_object (self->sidebar_listbox, "row-activated",
+  g_signal_connect_object (self->app_listbox, "row-activated",
                            G_CALLBACK (row_activated_cb), self, G_CONNECT_SWAPPED);
 
   g_signal_connect_object (self->view_details_button,
@@ -1846,17 +1882,32 @@ cc_applications_panel_init (CcApplicationsPanel *self)
                            self,
                            G_CONNECT_SWAPPED);
 
-  gtk_list_box_set_sort_func (self->sidebar_listbox,
-                              compare_rows,
-                              NULL, NULL);
+  self->filter = GTK_FILTER (gtk_custom_filter_new ((GtkCustomFilterFunc) filter_app_rows,
+                                                    self, NULL));
 
-  gtk_list_box_set_filter_func (self->sidebar_listbox,
-                                filter_sidebar_rows,
-                                self, NULL);
+  self->app_model = G_LIST_MODEL (g_list_store_new (G_TYPE_APP_INFO));
+  self->filter_model = G_LIST_MODEL (gtk_filter_list_model_new (self->app_model,
+                                                                GTK_FILTER (self->filter)));
+  g_signal_connect (self->filter_model, "items-changed",
+                    G_CALLBACK (on_items_changed_cb), self);
+
+  gtk_list_box_bind_model (self->app_listbox,
+                           self->filter_model,
+                           app_row_new,
+                           NULL,
+                           NULL);
 
   self->location_settings = g_settings_new ("org.gnome.system.location");
   self->privacy_settings = g_settings_new ("org.gnome.desktop.privacy");
   self->search_settings = g_settings_new ("org.gnome.desktop.search-providers");
+  self->media_handling_settings = g_settings_new ("org.gnome.desktop.media-handling");
+
+  g_settings_bind (self->media_handling_settings,
+                   "autorun-never",
+                   self->autorun_never_row,
+                   "active",
+                   G_SETTINGS_BIND_INVERT_BOOLEAN);
+
 #ifdef HAVE_MALCONTENT
    /* FIXME: should become asynchronous */
   system_bus = g_bus_get_sync (G_BUS_TYPE_SYSTEM, self->cancellable, &error);
@@ -1870,7 +1921,7 @@ cc_applications_panel_init (CcApplicationsPanel *self)
   self->manager = mct_manager_new (system_bus);
   self->app_filter = mct_manager_get_app_filter (self->manager,
                                                  getuid (),
-                                                 MCT_GET_APP_FILTER_FLAGS_NONE,
+                                                 MCT_MANAGER_GET_VALUE_FLAGS_NONE,
                                                  self->cancellable,
                                                  &error);
   if (error)

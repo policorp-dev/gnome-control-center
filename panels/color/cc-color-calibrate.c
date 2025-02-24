@@ -313,7 +313,7 @@ cc_color_calibrate_interaction_required (CcColorCalibrate *calibrate,
 
   /* the client helper does not ship an icon for this */
   if (code == CD_SESSION_INTERACTION_SHUT_LAPTOP_LID)
-    image_path = "preferences-color-symbolic";
+    image_path = "org.gnome.Settings-color-symbolic";
 
   /* set image */
   img = GTK_IMAGE (gtk_builder_get_object (calibrate->builder,
@@ -804,6 +804,35 @@ out:
   return ret;
 }
 
+static GdkMonitor *
+find_device_monitor (CcColorCalibrate *calibrate)
+{
+  GdkDisplay *display;
+  GListModel *monitors;
+  const char *xrandr_name;
+  int num_monitors;
+  int i;
+
+  xrandr_name = cd_device_get_metadata_item (calibrate->device,
+                                             CD_DEVICE_METADATA_XRANDR_NAME);
+
+  display = gdk_display_get_default ();
+  monitors = gdk_display_get_monitors (display);
+  num_monitors = g_list_model_get_n_items (monitors);
+  for (i = 0; i < num_monitors; i++)
+    {
+      g_autoptr(GdkMonitor) monitor = NULL;
+      const char *connector;
+
+      monitor = g_list_model_get_item (monitors, i);
+      connector = gdk_monitor_get_connector (monitor);
+      if (g_strcmp0 (connector, xrandr_name) == 0)
+        return g_steal_pointer (&monitor);
+    }
+
+  return NULL;
+}
+
 gboolean
 cc_color_calibrate_start (CcColorCalibrate *calibrate,
                           GtkWindow *parent,
@@ -814,6 +843,7 @@ cc_color_calibrate_start (CcColorCalibrate *calibrate,
   GtkWindow *window;
   GVariantBuilder builder;
   g_autoptr(GVariant) retval = NULL;
+  g_autoptr(GdkMonitor) monitor = NULL;
 
   g_return_val_if_fail (CC_IS_COLOR_CALIBRATE (calibrate), FALSE);
 
@@ -857,19 +887,22 @@ cc_color_calibrate_start (CcColorCalibrate *calibrate,
   if (retval == NULL)
     return FALSE;
 
-  /* set this above our parent */
   window = GTK_WINDOW (gtk_builder_get_object (calibrate->builder,
                                                "dialog_calibrate"));
   gtk_window_set_modal (window, TRUE);
-  gtk_widget_show (GTK_WIDGET (window));
+  gtk_window_set_transient_for (window, parent);
+  monitor = find_device_monitor (calibrate);
+  if (!monitor)
+    g_warning ("Failed to find monitor to place calibration window on");
+  else
+    gtk_window_fullscreen_on_monitor (window, monitor);
+  gtk_window_present (window);
 
   /* show correct buttons */
   widget = GTK_WIDGET (gtk_builder_get_object (calibrate->builder,
                                                "button_cancel"));
-  gtk_widget_set_visible (widget, TRUE);
   widget = GTK_WIDGET (gtk_builder_get_object (calibrate->builder,
                                                "button_start"));
-  gtk_widget_set_visible (widget, TRUE);
   widget = GTK_WIDGET (gtk_builder_get_object (calibrate->builder,
                                                "button_resume"));
   gtk_widget_set_visible (widget, FALSE);
@@ -881,7 +914,7 @@ cc_color_calibrate_start (CcColorCalibrate *calibrate,
   cc_color_calibrate_inhibit (calibrate, parent);
 
   g_main_loop_run (calibrate->loop);
-  gtk_widget_hide (GTK_WIDGET (window));
+  gtk_window_close (window);
 
   /* we can go idle now */
   cc_color_calibrate_uninhibit (calibrate);
@@ -930,6 +963,7 @@ cc_color_calibrate_init (CcColorCalibrate *calibrate)
   g_autoptr(GError) error = NULL;
   gint retval;
   g_autoptr(GSettings) settings = NULL;
+  g_autoptr(GtkCssProvider) provider = NULL;
   GtkBox *box;
   GtkWidget *widget;
   GtkWindow *window;
@@ -944,6 +978,13 @@ cc_color_calibrate_init (CcColorCalibrate *calibrate)
                                           &error);
   if (retval == 0)
     g_warning ("Could not load interface: %s", error->message);
+
+  /* load stylesheet */
+  provider = gtk_css_provider_new ();
+  gtk_css_provider_load_from_resource (provider, "/org/gnome/control-center/color/color-calibrate.css");
+  gtk_style_context_add_provider_for_display (gdk_display_get_default (),
+                                              GTK_STYLE_PROVIDER (provider),
+                                              GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 
   /* add sample widget */
   box = GTK_BOX (gtk_builder_get_object (calibrate->builder,
@@ -976,7 +1017,7 @@ cc_color_calibrate_init (CcColorCalibrate *calibrate)
                                                "button_cancel"));
   g_signal_connect_object (widget, "clicked",
                            G_CALLBACK (cc_color_calibrate_button_cancel_cb), calibrate, G_CONNECT_SWAPPED);
-  gtk_widget_show (widget);
+  gtk_widget_set_visible (widget, TRUE);
 
   /* setup the specialist calibration window */
   window = GTK_WINDOW (gtk_builder_get_object (calibrate->builder,

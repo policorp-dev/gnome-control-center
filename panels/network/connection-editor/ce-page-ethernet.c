@@ -31,7 +31,7 @@
 
 struct _CEPageEthernet
 {
-        GtkGrid parent;
+        AdwBin parent;
 
         GtkComboBoxText *cloned_mac_combo;
         GtkComboBoxText *mac_combo;
@@ -46,16 +46,14 @@ struct _CEPageEthernet
 
 static void ce_page_iface_init (CEPageInterface *);
 
-G_DEFINE_TYPE_WITH_CODE (CEPageEthernet, ce_page_ethernet, GTK_TYPE_GRID,
-                         G_IMPLEMENT_INTERFACE (ce_page_get_type (), ce_page_iface_init))
+G_DEFINE_TYPE_WITH_CODE (CEPageEthernet, ce_page_ethernet, ADW_TYPE_BIN,
+                         G_IMPLEMENT_INTERFACE (CE_TYPE_PAGE, ce_page_iface_init))
 
 static void
 mtu_changed (CEPageEthernet *self)
 {
-        if (gtk_spin_button_get_value_as_int (self->mtu_spin) == 0)
-                gtk_widget_hide (self->mtu_label);
-        else
-                gtk_widget_show (self->mtu_label);
+        gtk_widget_set_visible (self->mtu_label,
+                                gtk_spin_button_get_value_as_int (self->mtu_spin) != 0);
 }
 
 static void
@@ -98,7 +96,7 @@ connect_ethernet_page (CEPageEthernet *self)
 
         /* Cloned MAC address */
         cloned_mac = nm_setting_wired_get_cloned_mac_address (setting);
-        ce_page_setup_cloned_mac_combo (self->cloned_mac_combo, cloned_mac);
+        ce_page_setup_cloned_mac_combo (self->cloned_mac_combo, cloned_mac, FALSE);
         g_signal_connect_object (self->cloned_mac_combo, "changed", G_CALLBACK (ce_page_changed), self, G_CONNECT_SWAPPED);
 
         /* MTU */
@@ -212,7 +210,7 @@ ce_page_ethernet_new (NMConnection     *connection,
 {
         CEPageEthernet *self;
 
-        self = CE_PAGE_ETHERNET (g_object_new (ce_page_ethernet_get_type (), NULL));
+        self = g_object_new (CE_TYPE_PAGE_ETHERNET, NULL);
 
         self->client = client;
         self->setting_connection = nm_connection_get_setting_connection (connection);

@@ -41,14 +41,13 @@
 #include "pp-printer.h"
 
 struct _PpOptionsDialog {
-  GtkDialog    parent_instance;
+  AdwWindow    parent_instance;
 
   GtkTreeSelection *categories_selection;
   GtkTreeView      *categories_treeview;
-  GtkBox           *main_box;
   GtkNotebook      *notebook;
-  GtkSpinner       *spinner;
   GtkStack         *stack;
+  AdwWindowTitle   *title_widget;
 
   gchar       *printer_name;
 
@@ -64,7 +63,7 @@ struct _PpOptionsDialog {
   gboolean sensitive;
 };
 
-G_DEFINE_TYPE (PpOptionsDialog, pp_options_dialog, GTK_TYPE_DIALOG)
+G_DEFINE_TYPE (PpOptionsDialog, pp_options_dialog, ADW_TYPE_WINDOW)
 
 enum
 {
@@ -90,6 +89,7 @@ static const struct {
   { "OutputBin", NULL, N_("Output Tray") },
   { "Resolution", "printing option", NC_("printing option", "Resolution") },
   { "PreFilter", NULL, N_("GhostScript pre-filtering") },
+  { "StpiShrinkOutput", NULL, N_("Shrink Page") },
 };
 
 /* keep sorted when changing */
@@ -331,7 +331,6 @@ ipp_option_add (IPPAttribute *attr_supported,
                 GtkWidget    *grid,
                 gboolean      sensitive)
 {
-  GtkStyleContext *context;
   GtkWidget       *widget;
   GtkWidget       *label;
   gint             position;
@@ -342,15 +341,13 @@ ipp_option_add (IPPAttribute *attr_supported,
                                                    printer_name);
   if (widget)
     {
-      gtk_widget_show (widget);
+      gtk_widget_set_visible (widget, TRUE);
       gtk_widget_set_sensitive (widget, sensitive);
       position = grid_get_height (grid);
 
       label = gtk_label_new (option_display_name);
-      gtk_widget_show (GTK_WIDGET (label));
       gtk_label_set_mnemonic_widget (GTK_LABEL (label), widget);
-      context = gtk_widget_get_style_context (label);
-      gtk_style_context_add_class (context, "dim-label");
+      gtk_widget_add_css_class (label, "dim-label");
       gtk_widget_set_halign (label, GTK_ALIGN_END);
       gtk_widget_set_valign (label, GTK_ALIGN_CENTER);
       gtk_widget_set_margin_start (label, 10);
@@ -369,7 +366,6 @@ ppd_option_add (ppd_option_t  option,
                 GtkWidget    *grid,
                 gboolean      sensitive)
 {
-  GtkStyleContext *context;
   GtkWidget       *widget;
   GtkWidget       *label;
   gint             position;
@@ -377,14 +373,13 @@ ppd_option_add (ppd_option_t  option,
   widget = (GtkWidget *) pp_ppd_option_widget_new (&option, printer_name);
   if (widget)
     {
-      gtk_widget_show (widget);
+      gtk_widget_set_visible (widget, TRUE);
       gtk_widget_set_sensitive (widget, sensitive);
       position = grid_get_height (grid);
 
       label = gtk_label_new (ppd_option_name_translate (&option));
       gtk_label_set_mnemonic_widget (GTK_LABEL (label), widget);
-      context = gtk_widget_get_style_context (label);
-      gtk_style_context_add_class (context, "dim-label");
+      gtk_widget_add_css_class (label, "dim-label");
       gtk_widget_set_halign (label, GTK_ALIGN_END);
       gtk_widget_set_valign (label, GTK_ALIGN_CENTER);
       gtk_widget_set_margin_start (label, 10);
@@ -501,9 +496,7 @@ populate_options_real (PpOptionsDialog *self)
   GtkWidget    *advanced_tab_grid = tab_grid_new ();
   gint          i, j;
 
-  gtk_spinner_stop (self->spinner);
-
-  gtk_stack_set_visible_child (self->stack, GTK_WIDGET (self->main_box));
+  gtk_stack_set_visible_child_name (self->stack, "pp-options-page");
 
   if (self->ipp_attributes)
     {
@@ -744,16 +737,12 @@ populate_options (PpOptionsDialog *self)
       "orientation-requested-default",
       NULL};
 
-  gtk_stack_set_visible_child (self->stack, GTK_WIDGET (self->spinner));
-
   renderer = gtk_cell_renderer_text_new ();
 
   column = gtk_tree_view_column_new_with_attributes ("Categories", renderer,
                                                      "text", CATEGORY_NAMES_COLUMN, NULL);
   gtk_tree_view_column_set_expand (column, TRUE);
   gtk_tree_view_append_column (self->categories_treeview, column);
-
-  gtk_spinner_start (self->spinner);
 
   printer_get_ppd_async (self->printer_name,
                          NULL,
@@ -867,15 +856,13 @@ pp_options_dialog_new (gchar   *printer_name,
 {
   PpOptionsDialog *self;
 
-  self = g_object_new (pp_options_dialog_get_type (),
-                       "use-header-bar", 1,
-                       NULL);
+  self = g_object_new (PP_TYPE_OPTIONS_DIALOG, NULL);
 
   self->printer_name = g_strdup (printer_name);
 
   self->sensitive = sensitive;
 
-  gtk_window_set_title (GTK_WINDOW (self), printer_name);
+  adw_window_title_set_subtitle (self->title_widget, printer_name);
 
   populate_options (self);
 
@@ -924,13 +911,14 @@ pp_options_dialog_class_init (PpOptionsDialogClass *klass)
 
   gtk_widget_class_bind_template_child (widget_class, PpOptionsDialog, categories_selection);
   gtk_widget_class_bind_template_child (widget_class, PpOptionsDialog, categories_treeview);
-  gtk_widget_class_bind_template_child (widget_class, PpOptionsDialog, main_box);
   gtk_widget_class_bind_template_child (widget_class, PpOptionsDialog, notebook);
-  gtk_widget_class_bind_template_child (widget_class, PpOptionsDialog, spinner);
   gtk_widget_class_bind_template_child (widget_class, PpOptionsDialog, stack);
+  gtk_widget_class_bind_template_child (widget_class, PpOptionsDialog, title_widget);
 
   gtk_widget_class_bind_template_callback (widget_class, category_selection_changed_cb);
   gtk_widget_class_bind_template_callback (widget_class, test_page_cb);
+
+  gtk_widget_class_add_binding_action (widget_class, GDK_KEY_Escape, 0, "window.close", NULL);
 }
 
 void

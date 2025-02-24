@@ -1,8 +1,8 @@
 project(
   'gnome-control-center', 'c',
-        version : '43.6',
+        version : '48.beta',
         license : 'GPL2+',
-  meson_version : '>= 0.57.0'
+  meson_version : '>= 0.58.0'
 )
 
 control_center_prefix = get_option('prefix')
@@ -25,22 +25,29 @@ host_is_linux_not_s390 = host_is_linux and not host_machine.cpu().contains('s390
 
 cc = meson.get_compiler('c')
 
-# Tracing
-enable_tracing = get_option('tracing')
-
 config_h = configuration_data()
 
 py = import('python')
 python = py.find_installation('python3')
 
-config_h.set_quoted('TEST_NM_PYTHON', python.path())
+config_h.set_quoted('TEST_NM_PYTHON', python.full_path())
+
+application_id = 'org.gnome.Settings'
+
+if get_option('profile') == 'development'
+    application_id += '.' + 'Devel'
+endif
+
+version_split = meson.project_version().split('.')
 
 # defines
 set_defines = [
   # package
+  ['APPLICATION_ID', application_id],
   ['PACKAGE', meson.project_name()],
   ['PACKAGE_VERSION', meson.project_version()],
   ['VERSION', meson.project_version()],
+  ['MAJOR_VERSION', version_split[0]],
   ['PROFILE', get_option('profile')],
   # i18n
   ['GETTEXT_PACKAGE', control_center_gettext]
@@ -68,6 +75,15 @@ config_h.set('USER_DIR_MODE', '0700',
 
 # compiler flags
 common_flags = ['-DHAVE_CONFIG_H']
+
+# We have so many deprecation warnings that it becomes impossible to notice any other useful
+# warning, thus making the compiler output completely useless. Ideally, we should fix all
+# of those but, until then, it's better to add this flag so that we avoid adding even more
+# warnings by accident. If you want to fix some of those, just build Settings with:
+# meson _build -Ddeprecated-declarions=enabled
+if get_option('deprecated-declarations').disabled()
+  common_flags += '-Wno-deprecated-declarations'
+endif
 
 # Only add this when optimizing is enabled (default)
 optimized_src = '''
@@ -110,36 +126,78 @@ libgvc = subproject(
 )
 libgvc_dep = libgvc.get_variable('libgvc_dep')
 
-goa_req_version = '>= 3.25.3'
+libadwaita_version = '>= 1.7.alpha'
+goa_req_version = '>= 3.51.0'
 pulse_req_version = '>= 2.0'
+
+gtk_dep = dependency(
+  'gtk4',
+  version: '>= 4.15.2',
+  fallback: 'gtk',
+  default_options: [
+    'introspection=disabled',
+    'build-demos=false',
+    'build-testsuite=false',
+    'build-tests=false',
+    'build-examples=false',
+  ]
+)
 
 libadwaita_dep = dependency(
   'libadwaita-1',
-  version: '>= 1.2.alpha',
-  fallback: ['libadwaita', 'libadwaita_dep'],
-  default_options: ['examples=false', 'introspection=disabled', 'tests=false', 'vapi=false'],
+  version: libadwaita_version,
+  required: false
+)
+# FIXME: this is a workaround because interactive-tests don't work with libadwaita as a subproject. See !1754
+libadwaita_is_subproject = not libadwaita_dep.found()
+if libadwaita_is_subproject
+  libadwaita_dep = dependency(
+    'libadwaita-1',
+    version: libadwaita_version,
+    fallback: 'libadwaita',
+    default_options: [
+      'examples=false',
+      'introspection=disabled',
+      'tests=false',
+      'vapi=false',
+    ],
+  )
+endif
+
+tecla_dep = dependency(
+  'tecla',
+  version: '>=47.0',
+  required: false
 )
 
-accounts_dep = dependency('accountsservice', version: '>= 0.6.39')
+# Needs to be a subproject since tecla does not declare dependencies
+tecla_is_subproject = not tecla_dep.found()
+if tecla_is_subproject
+  tecla = subproject(
+    'tecla'
+  )
+endif
+
+accounts_dep = dependency('accountsservice', version: '>= 23.11.69')
 colord_dep = dependency('colord', version: '>= 0.1.34')
 gdk_pixbuf_dep = dependency('gdk-pixbuf-2.0', version: '>= 2.23.0')
 gio_dep = dependency('gio-2.0')
-glib_dep = dependency('glib-2.0', version: '>= 2.70.0')
+glib_dep = dependency('glib-2.0', version: '>= 2.76.6')
 gnome_desktop_dep = dependency('gnome-desktop-4')
 gnome_bg_dep = dependency('gnome-bg-4')
 gnome_rr_dep = dependency('gnome-rr-4')
-gnome_settings_dep = dependency('gnome-settings-daemon', version: '>= 41.0')
-goa_dep = dependency('goa-1.0', version: goa_req_version)
-gsettings_desktop_dep = dependency('gsettings-desktop-schemas', version: '>= 42.alpha')
+gnome_settings_dep = dependency('gnome-settings-daemon', version: '>= 48.alpha.1')
+goa_dep = dependency('goa-1.0', version: goa_req_version, fallback: 'goa')
+gsettings_desktop_dep = dependency('gsettings-desktop-schemas', version: '>= 48.alpha')  # actually requires commit 9d55553, just after alpha
 libxml_dep = dependency('libxml-2.0')
 pulse_dep = dependency('libpulse', version: pulse_req_version)
 pulse_mainloop_dep = dependency('libpulse-mainloop-glib', version: pulse_req_version)
-upower_glib_dep = dependency('upower-glib', version: '>= 0.99.8')
+upower_glib_dep = dependency('upower-glib', version: '>= 1.90.6')
 gudev_dep = dependency('gudev-1.0', version: '>= 232')
-x11_dep = dependency('x11')
+x11_dep = dependency('x11', version: '>= 1.8')
 xi_dep = dependency('xi', version: '>= 1.2')
 epoxy_dep = dependency('epoxy')
-gcr_dep = dependency('gcr-base-3')
+gcr_dep = dependency('gcr-4', version: '>= 4.1.0')
 pwquality_dep = dependency('pwquality', version: '>= 1.2.2')
 
 m_dep = cc.find_library('m')
@@ -151,7 +209,7 @@ common_deps = [
   libadwaita_dep,
   dependency('gio-unix-2.0'),
   dependency('gthread-2.0'),
-  dependency('gtk4', version: '>= 4.4'),
+  gtk_dep,
 ]
 
 polkit_gobject_dep = dependency('polkit-gobject-1', version: '>= 0.103')
@@ -203,9 +261,7 @@ config_h.set10('HAVE_FN_EXPLICIT_BZERO',
 # Snap support
 enable_snap = get_option('snap')
 if enable_snap
-  snapd_glib_deps = [
-    dependency('snapd-glib', version: '>= 1.57')
-  ]
+  libsoup_dep = dependency('libsoup-3.0')
 endif
 config_h.set('HAVE_SNAP', enable_snap,
              description: 'Define to 1 if Snap support is enabled')
@@ -220,12 +276,22 @@ endif
 config_h.set('HAVE_MALCONTENT', enable_malcontent,
              description: 'Define to 1 if malcontent support is enabled')
 
+# location services support
+location_services = get_option('location-services')
+config_h.set('HAVE_LOCATION_SERVICES', location_services.enabled(),
+             description: 'Whether location services is enabled')
+
+# Snap support and wellbeing panel
+json_glib_dep = dependency('json-glib-1.0')
+
 if host_is_linux
-  # network manager
+  # ModemManager
+  mm_dep =  dependency('mm-glib', version: '>= 0.7')
+  # NetworkManager
   network_manager_deps = [
     dependency('libnm', version: '>= 1.24.0'),
-    dependency('libnma-gtk4', version: '>= 1.8.0'),
-    dependency('mm-glib', version: '>= 0.7')
+    dependency('libnma-gtk4', version: '>= 1.10.2'),
+    mm_dep,
   ]
 endif
 config_h.set('BUILD_NETWORK', host_is_linux,
@@ -241,13 +307,11 @@ if host_is_linux_not_s390
   # gnome-bluetooth
   gnome_bluetooth_dep = dependency('gnome-bluetooth-ui-3.0')
 
-  libwacom_dep = dependency('libwacom', version: '>= 0.7')
+  libwacom_dep = dependency('libwacom', version: '>= 1.4')
 
   wacom_deps = [
     libwacom_dep,
   ]
-  config_h.set('HAVE_WACOM_3D_STYLUS', libwacom_dep.version().version_compare('>= 0.27'),
-               description: 'Define to 1 if libwacom provides definition for 3D styli')
 else
   message('Bluetooth and Wacom panels will not be built (no USB support on this platform)')
   message('Thunderbolt panel will not be built (not supported on this platform)')
@@ -267,11 +331,8 @@ gnome = import('gnome')
 i18n = import('i18n')
 pkg = import('pkgconfig')
 
-desktop_conf = configuration_data()
-desktop_conf.set('VERSION', meson.project_version())
-
-po_dir = join_paths(meson.source_root(), 'po')
-its_dir = join_paths(meson.source_root(), 'gettext')
+po_dir = join_paths(meson.project_source_root(), 'po')
+its_dir = join_paths(meson.project_source_root(), 'gettext')
 
 install_subdir(
   'gettext',
@@ -306,20 +367,27 @@ configure_file(
 )
 
 summary({
-  'Documentation': get_option('documentation'),
-  'Tests': get_option('tests'),
-  'Tracing': enable_tracing,
-  'Optimized': control_center_optimized,
-})
+    'Documentation': get_option('documentation'),
+    'Tests': get_option('tests'),
+    'Optimized': control_center_optimized,
+  },
+  bool_yn: true,
+)
 
 summary({
-  'GNOME Bluetooth': host_is_linux_not_s390,
-  'NetworkManager': host_is_linux,
-  'Wacom': host_is_linux_not_s390,
-}, section: 'Dependencies')
+    'GNOME Bluetooth': host_is_linux_not_s390,
+    'NetworkManager': host_is_linux,
+    'Wacom': host_is_linux_not_s390,
+  },
+  section: 'Dependencies',
+  bool_yn: true,
+)
 
 summary({
-  'IBus': enable_ibus,
-  'Snap': enable_snap,
-  'Malcontent': enable_malcontent,
-}, section: 'Optional Dependencies')
+    'IBus': enable_ibus,
+    'Snap': enable_snap,
+    'Malcontent': enable_malcontent,
+  },
+  section: 'Optional Dependencies',
+  bool_yn: true,
+)

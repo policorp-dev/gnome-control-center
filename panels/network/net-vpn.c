@@ -53,7 +53,7 @@ nm_device_refresh_vpn_ui (NetVpn *self)
         const GPtrArray *acs;
         NMActiveConnection *a;
         gint i;
-        NMVpnConnectionState state;
+        gboolean disconnected = TRUE;
 
         /* update title */
         title_escaped = g_markup_escape_text (nm_connection_get_id (self->connection),
@@ -70,7 +70,6 @@ nm_device_refresh_vpn_ui (NetVpn *self)
 
 
         /* Default to disconnected if there is no active connection */
-        state = NM_VPN_CONNECTION_STATE_DISCONNECTED;
         acs = nm_client_get_active_connections (self->client);
         if (acs != NULL) {
                 const gchar *uuid;
@@ -82,22 +81,37 @@ nm_device_refresh_vpn_ui (NetVpn *self)
                         a = (NMActiveConnection*)acs->pdata[i];
 
                         auuid = nm_active_connection_get_uuid (a);
-                        if (NM_IS_VPN_CONNECTION (a) && strcmp (auuid, uuid) == 0) {
+                        if (strcmp (auuid, uuid) == 0) {
+                                if (NM_IS_VPN_CONNECTION (a)) {
+                                        NMVpnConnectionState state;
+
+                                        state = nm_vpn_connection_get_vpn_state (NM_VPN_CONNECTION (a));
+                                        disconnected = (state == NM_VPN_CONNECTION_STATE_FAILED ||
+                                                        state == NM_VPN_CONNECTION_STATE_DISCONNECTED);
+                                } else if (nm_is_wireguard_connection (a)) {
+                                        NMActiveConnectionState state;
+
+                                        state = nm_active_connection_get_state (a);
+                                        disconnected = (state == NM_ACTIVE_CONNECTION_STATE_DEACTIVATING ||
+                                                        state == NM_ACTIVE_CONNECTION_STATE_DEACTIVATED);
+                                } else {
+                                        /* Unknown/Unhandled type */
+                                        break;
+                                }
                                 self->active_connection = g_object_ref (a);
                                 g_signal_connect_object (a, "notify::vpn-state",
                                                          G_CALLBACK (nm_device_refresh_vpn_ui),
                                                          self, G_CONNECT_SWAPPED);
-                                state = nm_vpn_connection_get_vpn_state (NM_VPN_CONNECTION (a));
                                 break;
                         }
                 }
         }
 
         self->updating_device = TRUE;
-        gtk_switch_set_active (self->device_off_switch,
-                               state != NM_VPN_CONNECTION_STATE_FAILED &&
-                               state != NM_VPN_CONNECTION_STATE_DISCONNECTED);
+        gtk_switch_set_active (self->device_off_switch, !disconnected);
         self->updating_device = FALSE;
+
+        gtk_list_box_row_changed (GTK_LIST_BOX_ROW (self));
 }
 
 static void
@@ -201,7 +215,7 @@ net_vpn_new (NMClient     *client,
 {
         NetVpn *self;
 
-        self = g_object_new (net_vpn_get_type (), NULL);
+        self = g_object_new (NET_TYPE_VPN, NULL);
         self->client = g_object_ref (client);
         self->connection = g_object_ref (connection);
 
@@ -225,4 +239,15 @@ net_vpn_get_connection (NetVpn *self)
 {
         g_return_val_if_fail (NET_IS_VPN (self), NULL);
         return self->connection;
+}
+
+gboolean
+nm_is_wireguard_connection (NMActiveConnection *c) {
+        const GPtrArray *devices;
+        devices = nm_active_connection_get_devices (c);
+        for (int j = 0; devices && j < devices->len; j++) {
+                if (NM_IS_DEVICE_WIREGUARD (g_ptr_array_index (devices, j)))
+                        return TRUE;
+        }
+        return FALSE;
 }

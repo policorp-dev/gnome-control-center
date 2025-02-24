@@ -29,7 +29,8 @@
 #include "cc-list-row.h"
 #include "cc-notifications-panel.h"
 #include "cc-notifications-resources.h"
-#include "cc-app-notifications-dialog.h"
+#include "cc-app-notifications-page.h"
+#include "cc-ui-util.h"
 
 #define MASTER_SCHEMA "org.gnome.desktop.notifications"
 #define APP_SCHEMA MASTER_SCHEMA ".application"
@@ -39,9 +40,8 @@ struct _CcNotificationsPanel {
   CcPanel            parent_instance;
 
   GtkListBox        *app_listbox;
-  CcListRow         *lock_screen_row;
-  CcListRow         *dnd_row;
-  GtkSizeGroup      *sizegroup1;
+  AdwSwitchRow      *lock_screen_row;
+  AdwSwitchRow      *dnd_row;
 
   GSettings         *master_settings;
 
@@ -63,38 +63,22 @@ typedef struct {
 
   /* Temporary pointer, to pass from the loading thread
      to the app */
-  CcNotificationsPanel *panel;
+  CcNotificationsPanel *self;
 } Application;
 
-static void build_app_store (CcNotificationsPanel *panel);
-static void select_app      (CcNotificationsPanel *panel, GtkListBoxRow *row);
+static void build_app_store (CcNotificationsPanel *self);
+static void select_app      (CcNotificationsPanel *self, GtkListBoxRow *row);
 static int  sort_apps       (gconstpointer one, gconstpointer two, gpointer user_data);
 
 CC_PANEL_REGISTER (CcNotificationsPanel, cc_notifications_panel);
 
-static gboolean
-keynav_failed_cb (CcNotificationsPanel *self,
-                  GtkDirectionType      direction)
-{
-  GtkWidget *toplevel = GTK_WIDGET (gtk_widget_get_root (GTK_WIDGET (self)));
-
-  if (!toplevel)
-    return FALSE;
-
-  if (direction != GTK_DIR_UP && direction != GTK_DIR_DOWN)
-    return FALSE;
-
-  return gtk_widget_child_focus (toplevel, direction == GTK_DIR_UP ?
-                                 GTK_DIR_TAB_BACKWARD : GTK_DIR_TAB_FORWARD);
-}
-
 static void
 cc_notifications_panel_dispose (GObject *object)
 {
-  CcNotificationsPanel *panel = CC_NOTIFICATIONS_PANEL (object);
+  CcNotificationsPanel *self = CC_NOTIFICATIONS_PANEL (object);
 
-  g_clear_object (&panel->master_settings);
-  g_clear_pointer (&panel->known_applications, g_hash_table_unref);
+  g_clear_object (&self->master_settings);
+  g_clear_pointer (&self->known_applications, g_hash_table_unref);
 
   G_OBJECT_CLASS (cc_notifications_panel_parent_class)->dispose (object);
 }
@@ -102,9 +86,9 @@ cc_notifications_panel_dispose (GObject *object)
 static void
 cc_notifications_panel_finalize (GObject *object)
 {
-  CcNotificationsPanel *panel = CC_NOTIFICATIONS_PANEL (object);
+  CcNotificationsPanel *self = CC_NOTIFICATIONS_PANEL (object);
 
-  g_clear_object (&panel->perm_store);
+  g_clear_object (&self->perm_store);
 
   G_OBJECT_CLASS (cc_notifications_panel_parent_class)->finalize (object);
 }
@@ -131,27 +115,27 @@ on_perm_store_ready (GObject *source_object,
 }
 
 static void
-cc_notifications_panel_init (CcNotificationsPanel *panel)
+cc_notifications_panel_init (CcNotificationsPanel *self)
 {
   g_resources_register (cc_notifications_get_resource ());
 
-  gtk_widget_init_template (GTK_WIDGET (panel));
+  gtk_widget_init_template (GTK_WIDGET (self));
 
-  panel->known_applications = g_hash_table_new_full (g_str_hash, g_str_equal,
-                                                     NULL, g_free);
+  self->known_applications = g_hash_table_new_full (g_str_hash, g_str_equal,
+                                                    NULL, g_free);
 
-  panel->master_settings = g_settings_new (MASTER_SCHEMA);
+  self->master_settings = g_settings_new (MASTER_SCHEMA);
 
-  g_settings_bind (panel->master_settings, "show-banners",
-                   panel->dnd_row,
+  g_settings_bind (self->master_settings, "show-banners",
+                   self->dnd_row,
                    "active", G_SETTINGS_BIND_INVERT_BOOLEAN);
-  g_settings_bind (panel->master_settings, "show-in-lock-screen",
-                   panel->lock_screen_row,
+  g_settings_bind (self->master_settings, "show-in-lock-screen",
+                   self->lock_screen_row,
                    "active", G_SETTINGS_BIND_DEFAULT);
 
-  gtk_list_box_set_sort_func (panel->app_listbox, (GtkListBoxSortFunc)sort_apps, NULL, NULL);
+  gtk_list_box_set_sort_func (self->app_listbox, (GtkListBoxSortFunc)sort_apps, NULL, NULL);
 
-  build_app_store (panel);
+  build_app_store (self);
 
   g_dbus_proxy_new_for_bus (G_BUS_TYPE_SESSION,
                             G_DBUS_PROXY_FLAGS_NONE,
@@ -159,9 +143,9 @@ cc_notifications_panel_init (CcNotificationsPanel *panel)
                             "org.freedesktop.impl.portal.PermissionStore",
                             "/org/freedesktop/impl/portal/PermissionStore",
                             "org.freedesktop.impl.portal.PermissionStore",
-                            cc_panel_get_cancellable (CC_PANEL (panel)),
+                            cc_panel_get_cancellable (CC_PANEL (self)),
                             on_perm_store_ready,
-                            panel);
+                            self);
 }
 
 static const char *
@@ -185,17 +169,14 @@ cc_notifications_panel_class_init (CcNotificationsPanelClass *klass)
   object_class->dispose = cc_notifications_panel_dispose;
   object_class->finalize = cc_notifications_panel_finalize;
 
-  g_type_ensure (CC_TYPE_LIST_ROW);
-
   gtk_widget_class_set_template_from_resource (widget_class, "/org/gnome/control-center/notifications/cc-notifications-panel.ui");
 
   gtk_widget_class_bind_template_child (widget_class, CcNotificationsPanel, app_listbox);
   gtk_widget_class_bind_template_child (widget_class, CcNotificationsPanel, lock_screen_row);
   gtk_widget_class_bind_template_child (widget_class, CcNotificationsPanel, dnd_row);
-  gtk_widget_class_bind_template_child (widget_class, CcNotificationsPanel, sizegroup1);
 
+  gtk_widget_class_bind_template_callback (widget_class, cc_util_keynav_propagate_vertical);
   gtk_widget_class_bind_template_callback (widget_class, select_app);
-  gtk_widget_class_bind_template_callback (widget_class, keynav_failed_cb);
 }
 
 static inline GQuark
@@ -225,6 +206,7 @@ application_free (Application *app)
   g_free (app->canonical_app_id);
   g_object_unref (app->app_info);
   g_object_unref (app->settings);
+  g_object_unref (app->self);
 
   g_slice_free (Application, app);
 }
@@ -232,10 +214,11 @@ application_free (Application *app)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (Application, application_free)
 
 static void
-add_application (CcNotificationsPanel *panel,
+add_application (CcNotificationsPanel *self,
                  Application          *app)
 {
-  GtkWidget *w, *row;
+  CcListRow *row;
+  GtkWidget *w;
   g_autoptr(GIcon) icon = NULL;
   const gchar *app_name;
 
@@ -249,40 +232,54 @@ add_application (CcNotificationsPanel *panel,
   else
     g_object_ref (icon);
 
-  row = adw_action_row_new ();
-  gtk_list_box_row_set_activatable (GTK_LIST_BOX_ROW (row), TRUE);
+  row = g_object_new (CC_TYPE_LIST_ROW, "show-arrow", TRUE, NULL);
   adw_preferences_row_set_title (ADW_PREFERENCES_ROW (row),
                                  g_markup_escape_text (app_name, -1));
 
   g_object_set_qdata_full (G_OBJECT (row), application_quark (),
                            app, (GDestroyNotify) application_free);
 
-  gtk_list_box_append (panel->app_listbox, row);
+  gtk_list_box_append (self->app_listbox, GTK_WIDGET (row));
 
   w = gtk_image_new_from_gicon (icon);
-  gtk_style_context_add_class (gtk_widget_get_style_context (w), "lowres-icon");
+  gtk_widget_add_css_class (w, "lowres-icon");
   gtk_image_set_icon_size (GTK_IMAGE (w), GTK_ICON_SIZE_LARGE);
   adw_action_row_add_prefix (ADW_ACTION_ROW (row), w);
 
-  w = gtk_label_new ("");
   g_settings_bind_with_mapping (app->settings, "enable",
-                                w, "label",
+                                row, "secondary-label",
                                 G_SETTINGS_BIND_GET |
                                 G_SETTINGS_BIND_NO_SENSITIVITY,
                                 on_off_label_mapping_get,
                                 NULL,
                                 NULL,
                                 NULL);
-  adw_action_row_add_suffix (ADW_ACTION_ROW (row), w);
 
-  w = gtk_image_new_from_icon_name ("go-next-symbolic");
-  adw_action_row_add_suffix (ADW_ACTION_ROW (row), w);
+  g_hash_table_add (self->known_applications, g_strdup (app->canonical_app_id));
+}
 
-  g_hash_table_add (panel->known_applications, g_strdup (app->canonical_app_id));
+static gboolean
+app_is_system_service (GDesktopAppInfo *app)
+{
+  g_auto(GStrv) split = NULL;
+  const gchar *categories;
+
+  categories = g_desktop_app_info_get_categories (app);
+  if (categories == NULL || categories[0] == '\0')
+    return FALSE;
+
+  split = g_strsplit (categories, ";", -1);
+  if (g_strv_contains ((const gchar* const*) split, "X-GNOME-Settings-Panel") ||
+      g_strv_contains ((const gchar* const*) split, "Settings") ||
+      g_strv_contains ((const gchar* const*) split, "System")) {
+    return TRUE;
+  }
+
+  return FALSE;
 }
 
 static void
-maybe_add_app_id (CcNotificationsPanel *panel,
+maybe_add_app_id (CcNotificationsPanel *self,
                   const char *canonical_app_id)
 {
   Application *app;
@@ -294,7 +291,7 @@ maybe_add_app_id (CcNotificationsPanel *panel,
   if (*canonical_app_id == '\0')
     return;
 
-  if (g_hash_table_contains (panel->known_applications,
+  if (g_hash_table_contains (self->known_applications,
                              canonical_app_id))
     return;
 
@@ -311,6 +308,11 @@ maybe_add_app_id (CcNotificationsPanel *panel,
     return;
   }
 
+  if (app_is_system_service (G_DESKTOP_APP_INFO (app_info))) {
+    /* We don't want to show system services in the notification list */
+    return;
+  }
+
   app = g_slice_new (Application);
   app->canonical_app_id = g_strdup (canonical_app_id);
   app->settings = g_object_ref (settings);
@@ -319,7 +321,7 @@ maybe_add_app_id (CcNotificationsPanel *panel,
   g_debug ("Adding application '%s' (canonical app ID: %s)",
            full_app_id, canonical_app_id);
 
-  add_application (panel, app);
+  add_application (self, app);
 }
 
 static char *
@@ -350,7 +352,7 @@ app_info_get_id (GAppInfo *app_info)
 }
 
 static void
-process_app_info (CcNotificationsPanel *panel,
+process_app_info (CcNotificationsPanel *self,
                   GAppInfo             *app_info)
 {
   Application *app;
@@ -376,19 +378,19 @@ process_app_info (CcNotificationsPanel *panel,
   app->canonical_app_id = g_steal_pointer (&app_id);
   app->settings = g_object_ref (settings);
   app->app_info = g_object_ref (app_info);
-  app->panel = g_object_ref (panel);
+  app->self = g_object_ref (self);
 
-  if (g_hash_table_contains (panel->known_applications,
+  if (g_hash_table_contains (self->known_applications,
                              app->canonical_app_id))
     return;
 
   g_debug ("Processing queued application %s", app->canonical_app_id);
 
-  add_application (panel, app);
+  add_application (self, app);
 }
 
 static void
-load_apps (CcNotificationsPanel *panel)
+load_apps (CcNotificationsPanel *self)
 {
   GList *iter, *apps;
 
@@ -400,7 +402,12 @@ load_apps (CcNotificationsPanel *panel)
 
       app = iter->data;
       if (g_desktop_app_info_get_boolean (app, "X-GNOME-UsesNotifications")) {
-        process_app_info (panel, G_APP_INFO (app));
+        if (app_is_system_service (app)) {
+          g_debug ("Skipped app '%s', as it is a system service", g_app_info_get_id (G_APP_INFO (app)));
+          continue;
+        }
+
+        process_app_info (self, G_APP_INFO (app));
         g_debug ("Processing app '%s'", g_app_info_get_id (G_APP_INFO (app)));
       } else {
         g_debug ("Skipped app '%s', doesn't use notifications", g_app_info_get_id (G_APP_INFO (app)));
@@ -411,44 +418,39 @@ load_apps (CcNotificationsPanel *panel)
 }
 
 static void
-children_changed (CcNotificationsPanel *panel,
+children_changed (CcNotificationsPanel *self,
                   const char           *key)
 {
   int i;
   g_auto (GStrv) new_app_ids = NULL;
 
-  g_settings_get (panel->master_settings,
+  g_settings_get (self->master_settings,
                   "application-children",
                   "^as", &new_app_ids);
   for (i = 0; new_app_ids[i]; i++)
-    maybe_add_app_id (panel, new_app_ids[i]);
+    maybe_add_app_id (self, new_app_ids[i]);
 }
 
 static void
-build_app_store (CcNotificationsPanel *panel)
+build_app_store (CcNotificationsPanel *self)
 {
   /* Build application entries for known applications */
-  children_changed (panel, NULL);
-  g_signal_connect_object (panel->master_settings,
+  children_changed (self, NULL);
+  g_signal_connect_object (self->master_settings,
                            "changed::application-children",
-                           G_CALLBACK (children_changed), panel, G_CONNECT_SWAPPED);
+                           G_CALLBACK (children_changed), self, G_CONNECT_SWAPPED);
 
   /* Scan applications that statically declare to show notifications */
-  load_apps (panel);
+  load_apps (self);
 }
 
 static void
-select_app (CcNotificationsPanel *panel,
+select_app (CcNotificationsPanel *self,
             GtkListBoxRow        *row)
 {
   Application *app;
   g_autofree gchar *app_id = NULL;
-  CcAppNotificationsDialog *dialog;
-  GtkWidget *toplevel;
-  CcShell *shell;
-
-  shell = cc_panel_get_shell (CC_PANEL (panel));
-  toplevel = cc_shell_get_toplevel (shell);
+  CcAppNotificationsPage *page;
 
   app = g_object_get_qdata (G_OBJECT (row), application_quark ());
 
@@ -456,9 +458,8 @@ select_app (CcNotificationsPanel *panel,
   if (g_str_has_suffix (app_id, ".desktop"))
     app_id[strlen (app_id) - strlen (".desktop")] = '\0';
 
-  dialog = cc_app_notifications_dialog_new (app_id, g_app_info_get_name (app->app_info), app->settings, panel->master_settings, panel->perm_store);
-  gtk_window_set_transient_for (GTK_WINDOW (dialog), GTK_WINDOW (toplevel));
-  gtk_widget_show (GTK_WIDGET (dialog));
+  page = cc_app_notifications_page_new (app_id, g_app_info_get_name (app->app_info), app->settings, self->master_settings, self->perm_store);
+  cc_panel_push_subpage (CC_PANEL (self), ADW_NAVIGATION_PAGE (page));
 }
 
 static int

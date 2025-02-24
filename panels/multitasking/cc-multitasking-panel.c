@@ -22,7 +22,7 @@
 #include "cc-multitasking-panel.h"
 
 #include "cc-multitasking-resources.h"
-#include "cc-multitasking-row.h"
+#include "cc-illustrated-row.h"
 
 struct _CcMultitaskingPanel
 {
@@ -33,20 +33,33 @@ struct _CcMultitaskingPanel
   GSettings       *shell_settings;
   GSettings       *wm_settings;
 
-  GtkPicture      *active_screen_edges_picture;
+  CcIllustratedRow *active_screen_edges_row;
   GtkSwitch       *active_screen_edges_switch;
   GtkCheckButton  *all_workspaces_radio;
   GtkCheckButton  *current_workspace_radio;
   GtkCheckButton  *dynamic_workspaces_radio;
   GtkCheckButton  *fixed_workspaces_radio;
-  GtkPicture      *hot_corner_picture;
+  CcIllustratedRow *hot_corner_row;
   GtkSwitch       *hot_corner_switch;
-  GtkSpinButton   *number_of_workspaces_spin;
+  AdwSpinRow      *number_of_workspaces_spin_row;
+  AdwPreferencesGroup *workspaces_display_group;
   GtkCheckButton  *workspaces_primary_display_radio;
   GtkCheckButton  *workspaces_span_displays_radio;
 };
 
 CC_PANEL_REGISTER (CcMultitaskingPanel, cc_multitasking_panel)
+
+static void
+fixed_workspaces_changed_cb (CcMultitaskingPanel *self)
+{
+  gboolean multi_workspaces, fixed_workspaces;
+
+  multi_workspaces = (adw_spin_row_get_value (self->number_of_workspaces_spin_row) > 1);
+  fixed_workspaces = gtk_check_button_get_active (self->fixed_workspaces_radio);
+
+  gtk_widget_set_sensitive (GTK_WIDGET (self->workspaces_display_group),
+                            multi_workspaces || !fixed_workspaces);
+}
 
 /* GObject overrides */
 
@@ -69,23 +82,26 @@ cc_multitasking_panel_class_init (CcMultitaskingPanelClass *klass)
   GObjectClass *object_class = G_OBJECT_CLASS (klass);
   GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
 
-  g_type_ensure (CC_TYPE_MULTITASKING_ROW);
-
   object_class->finalize = cc_multitasking_panel_finalize;
+
+  g_type_ensure (CC_TYPE_ILLUSTRATED_ROW);
 
   gtk_widget_class_set_template_from_resource (widget_class, "/org/gnome/control-center/multitasking/cc-multitasking-panel.ui");
 
-  gtk_widget_class_bind_template_child (widget_class, CcMultitaskingPanel, active_screen_edges_picture);
+  gtk_widget_class_bind_template_child (widget_class, CcMultitaskingPanel, active_screen_edges_row);
   gtk_widget_class_bind_template_child (widget_class, CcMultitaskingPanel, active_screen_edges_switch);
   gtk_widget_class_bind_template_child (widget_class, CcMultitaskingPanel, all_workspaces_radio);
   gtk_widget_class_bind_template_child (widget_class, CcMultitaskingPanel, current_workspace_radio);
   gtk_widget_class_bind_template_child (widget_class, CcMultitaskingPanel, dynamic_workspaces_radio);
   gtk_widget_class_bind_template_child (widget_class, CcMultitaskingPanel, fixed_workspaces_radio);
-  gtk_widget_class_bind_template_child (widget_class, CcMultitaskingPanel, hot_corner_picture);
+  gtk_widget_class_bind_template_child (widget_class, CcMultitaskingPanel, hot_corner_row);
   gtk_widget_class_bind_template_child (widget_class, CcMultitaskingPanel, hot_corner_switch);
-  gtk_widget_class_bind_template_child (widget_class, CcMultitaskingPanel, number_of_workspaces_spin);
+  gtk_widget_class_bind_template_child (widget_class, CcMultitaskingPanel, number_of_workspaces_spin_row);
+  gtk_widget_class_bind_template_child (widget_class, CcMultitaskingPanel, workspaces_display_group);
   gtk_widget_class_bind_template_child (widget_class, CcMultitaskingPanel, workspaces_primary_display_radio);
   gtk_widget_class_bind_template_child (widget_class, CcMultitaskingPanel, workspaces_span_displays_radio);
+
+  gtk_widget_class_bind_template_callback (widget_class, fixed_workspaces_changed_cb);
 }
 
 static void
@@ -134,9 +150,9 @@ cc_multitasking_panel_init (CcMultitaskingPanel *self)
   self->wm_settings = g_settings_new ("org.gnome.desktop.wm.preferences");
   g_settings_bind (self->wm_settings,
                    "num-workspaces",
-                   self->number_of_workspaces_spin,
+                   self->number_of_workspaces_spin_row,
                    "value",
-                   G_SETTINGS_BIND_DEFAULT);
+                   G_SETTINGS_BIND_DEFAULT | G_SETTINGS_BIND_NO_SENSITIVITY);
 
   self->shell_settings = g_settings_new ("org.gnome.shell.app-switcher");
 
@@ -153,9 +169,9 @@ cc_multitasking_panel_init (CcMultitaskingPanel *self)
 
   if (gtk_widget_get_default_direction () == GTK_TEXT_DIR_RTL)
     {
-      gtk_picture_set_resource (self->hot_corner_picture,
-                                "/org/gnome/control-center/multitasking/assets/hot-corner-rtl.svg");
-      gtk_picture_set_resource (self->active_screen_edges_picture,
-                                "/org/gnome/control-center/multitasking/assets/active-screen-edges-rtl.svg");
+      cc_illustrated_row_set_resource (self->hot_corner_row,
+                                       "/org/gnome/control-center/multitasking/assets/hot-corner-rtl.svg");
+      cc_illustrated_row_set_resource (self->active_screen_edges_row,
+                                       "/org/gnome/control-center/multitasking/assets/active-screen-edges-rtl.svg");
     }
 }

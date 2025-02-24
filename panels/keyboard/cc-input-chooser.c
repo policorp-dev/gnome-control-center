@@ -15,6 +15,7 @@
  * along with this program; if not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <adwaita.h>
 #include <config.h>
 #include <locale.h>
 #include <glib/gi18n.h>
@@ -27,6 +28,7 @@
 #include "cc-input-chooser.h"
 #include "cc-input-source-ibus.h"
 #include "cc-input-source-xkb.h"
+#include "shell/cc-panel.h"
 
 #ifdef HAVE_IBUS
 #include <ibus.h>
@@ -54,15 +56,14 @@ typedef enum
 
 struct _CcInputChooser
 {
-  GtkDialog          parent_instance;
+  AdwDialog          parent_instance;
 
   GtkButton         *add_button;
   GtkSearchEntry    *filter_entry;
   GtkListBox        *input_sources_listbox;
-  GtkLabel          *login_label;
+  GtkStack          *input_sources_stack;
   GtkListBoxRow     *more_row;
   GtkWidget         *no_results;
-  GtkAdjustment     *scroll_adjustment;
 
   GnomeXkbInfo      *xkb_info;
   GHashTable        *ibus_engines;
@@ -71,11 +72,17 @@ struct _CcInputChooser
   gboolean           showing_extra;
   guint              filter_timeout_id;
   gchar            **filter_words;
-
-  gboolean           is_login;
 };
 
-G_DEFINE_TYPE (CcInputChooser, cc_input_chooser, GTK_TYPE_DIALOG)
+G_DEFINE_TYPE (CcInputChooser, cc_input_chooser, ADW_TYPE_DIALOG)
+
+enum
+{
+  SIGNAL_SOURCE_SELECTED,
+  SIGNAL_LAST
+};
+
+static guint signals[SIGNAL_LAST] = { 0, };
 
 typedef struct
 {
@@ -89,6 +96,8 @@ typedef struct
   GHashTable *layout_rows_by_id;
   GHashTable *engine_rows_by_id;
 } LocaleInfo;
+
+static void on_input_sources_listbox_row_activated_cb (CcInputChooser *self, GtkListBoxRow  *row);
 
 static void
 locale_info_free (gpointer data)
@@ -149,7 +158,7 @@ padded_label_new (const gchar        *text,
   set_row_widget_margins (label);
   gtk_box_append (GTK_BOX (widget), label);
   if (dim_label)
-    gtk_style_context_add_class (gtk_widget_get_style_context (label), "dim-label");
+    gtk_widget_add_css_class (label, "dim-label");
 
   if (direction == ROW_TRAVEL_DIRECTION_FORWARD)
     {
@@ -223,15 +232,32 @@ input_source_row_new (CcInputChooser *self,
   if (g_str_equal (type, INPUT_SOURCE_TYPE_XKB))
     {
       const gchar *display_name;
+      CcInputSource *source;
+      GtkWidget *box;
+      GtkWidget *preview_button;
 
       gnome_xkb_info_get_layout_info (self->xkb_info, id, &display_name, NULL, NULL, NULL);
 
       row = gtk_list_box_row_new ();
+      box = gtk_box_new (0, GTK_ORIENTATION_HORIZONTAL);
       widget = padded_label_new (display_name,
                                  ROW_LABEL_POSITION_START,
                                  ROW_TRAVEL_DIRECTION_NONE,
                                  FALSE);
-      gtk_list_box_row_set_child (GTK_LIST_BOX_ROW (row), widget);
+      gtk_box_append (GTK_BOX (box), widget);
+
+      preview_button = gtk_button_new_from_icon_name ("view-reveal-symbolic");
+      gtk_widget_set_tooltip_text (preview_button, _("View Keyboard Layout"));
+      gtk_widget_add_css_class (preview_button, "flat");
+      gtk_box_append (GTK_BOX (box), preview_button);
+
+      source = CC_INPUT_SOURCE (cc_input_source_xkb_new_from_id (self->xkb_info, id));
+      g_signal_connect_swapped (preview_button,
+                                "clicked",
+                                (GCallback) cc_input_source_launch_previewer,
+                                source);
+
+      gtk_list_box_row_set_child (GTK_LIST_BOX_ROW (row), box);
       g_object_set_data (G_OBJECT (row), "name", (gpointer) display_name);
       g_object_set_data_full (G_OBJECT (row), "unaccented-name",
                               cc_util_normalize_casefold_and_unaccent (display_name), g_free);
@@ -275,15 +301,6 @@ input_source_row_new (CcInputChooser *self,
 }
 
 static void
-remove_all_rows (GtkListBox *listbox)
-{
-  GtkWidget *child;
-
-  while ((child = gtk_widget_get_first_child (GTK_WIDGET (listbox))) != NULL)
-    gtk_list_box_remove (listbox, child);
-}
-
-static void
 add_input_source_rows_for_locale (CcInputChooser *self,
                                   LocaleInfo     *info)
 {
@@ -304,24 +321,53 @@ add_input_source_rows_for_locale (CcInputChooser *self,
 }
 
 static void
+cc_input_chooser_emit_source_selected (CcInputChooser *self)
+{
+  g_signal_emit (self, signals[SIGNAL_SOURCE_SELECTED], 0,
+                 cc_input_chooser_get_source (self));
+
+  adw_dialog_close (ADW_DIALOG (self));
+}
+
+static void
+on_back_row_click_released_cb (CcInputChooser  *self,
+                               int              n_press,
+                               double           x,
+                               double           y,
+                               GtkGestureClick *click)
+{
+  GtkWidget *widget;
+  GtkListBoxRow *row;
+
+  widget = gtk_event_controller_get_widget (GTK_EVENT_CONTROLLER (click));
+  row = GTK_LIST_BOX_ROW (widget);
+  if (row)
+    on_input_sources_listbox_row_activated_cb (self, row);
+}
+
+static void
 show_input_sources_for_locale (CcInputChooser *self,
                                LocaleInfo     *info)
 {
-  remove_all_rows (self->input_sources_listbox);
+  gtk_list_box_remove_all (self->input_sources_listbox);
 
   if (!info->back_row)
     {
+      GtkEventController *controller;
+
       info->back_row = g_object_ref_sink (back_row_new (info->name));
-      gtk_widget_show (GTK_WIDGET (info->back_row));
       g_object_set_data (G_OBJECT (info->back_row), "back", GINT_TO_POINTER (TRUE));
       g_object_set_data (G_OBJECT (info->back_row), "locale-info", info);
+
+      controller = GTK_EVENT_CONTROLLER (gtk_gesture_click_new ());
+      gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (controller), 0);
+      g_signal_connect_swapped (controller, "released", G_CALLBACK (on_back_row_click_released_cb), self);
+      gtk_widget_add_controller (GTK_WIDGET (info->back_row), controller);
     }
   gtk_list_box_append (self->input_sources_listbox, GTK_WIDGET (info->back_row));
 
   add_input_source_rows_for_locale (self, info);
 
-  gtk_adjustment_set_value (self->scroll_adjustment,
-                            gtk_adjustment_get_lower (self->scroll_adjustment));
   gtk_list_box_invalidate_filter (self->input_sources_listbox);
   gtk_list_box_set_selection_mode (self->input_sources_listbox, GTK_SELECTION_SINGLE);
   gtk_list_box_set_activate_on_single_click (self->input_sources_listbox, FALSE);
@@ -345,7 +391,7 @@ show_locale_rows (CcInputChooser *self)
   LocaleInfo *info;
   GHashTableIter iter;
 
-  remove_all_rows (self->input_sources_listbox);
+  gtk_list_box_remove_all (self->input_sources_listbox);
 
   if (!self->showing_extra)
     initial = cc_common_language_get_initial_languages ();
@@ -361,7 +407,7 @@ show_locale_rows (CcInputChooser *self)
       if (!info->locale_row)
         {
           info->locale_row = g_object_ref_sink (locale_row_new (info->name));
-          gtk_widget_show (GTK_WIDGET (info->locale_row));
+          gtk_widget_set_visible (GTK_WIDGET (info->locale_row), TRUE);
           g_object_set_data (G_OBJECT (info->locale_row), "locale-info", info);
 
           if (!self->showing_extra &&
@@ -373,9 +419,6 @@ show_locale_rows (CcInputChooser *self)
     }
 
   gtk_list_box_append (self->input_sources_listbox, GTK_WIDGET (self->more_row));
-
-  gtk_adjustment_set_value (self->scroll_adjustment,
-                            gtk_adjustment_get_lower (self->scroll_adjustment));
   gtk_list_box_invalidate_filter (self->input_sources_listbox);
   gtk_list_box_set_selection_mode (self->input_sources_listbox, GTK_SELECTION_NONE);
   gtk_list_box_set_activate_on_single_click (self->input_sources_listbox, TRUE);
@@ -586,12 +629,20 @@ on_filter_entry_search_changed_cb (CcInputChooser *self)
 static void
 show_more (CcInputChooser *self)
 {
-  gtk_widget_show (GTK_WIDGET (self->filter_entry));
+  gtk_widget_set_visible (GTK_WIDGET (self->filter_entry), TRUE);
+
+  gtk_search_entry_set_key_capture_widget (self->filter_entry, GTK_WIDGET (self));
   gtk_widget_grab_focus (GTK_WIDGET (self->filter_entry));
 
   self->showing_extra = TRUE;
 
   gtk_list_box_invalidate_filter (self->input_sources_listbox);
+}
+
+static void
+on_add_button_clicked_cb (CcInputChooser *self)
+{
+  cc_input_chooser_emit_source_selected (self);
 }
 
 static void
@@ -619,9 +670,7 @@ on_input_sources_listbox_row_activated_cb (CcInputChooser *self, GtkListBoxRow  
   if (data)
     {
       if (gtk_widget_is_sensitive (GTK_WIDGET (self->add_button)))
-        gtk_dialog_response (GTK_DIALOG (self),
-                             gtk_dialog_get_response_for_widget (GTK_DIALOG (self),
-                                                                 GTK_WIDGET (self->add_button)));
+        cc_input_chooser_emit_source_selected (self);
       return;
     }
 
@@ -639,11 +688,30 @@ on_input_sources_listbox_selected_rows_changed_cb (CcInputChooser *self)
   gboolean sensitive = TRUE;
   GtkListBoxRow *row;
 
+  if (!self->input_sources_listbox)
+    {
+      /* The rows are changing because the GtkListBox is being destroyed.
+       * during CcInputChooser dispose. We must bail.
+       */
+      return;
+    }
+
   row = gtk_list_box_get_selected_row (self->input_sources_listbox);
   if (!row || g_object_get_data (G_OBJECT (row), "back"))
     sensitive = FALSE;
 
   gtk_widget_set_sensitive (GTK_WIDGET (self->add_button), sensitive);
+}
+
+static void
+on_stop_search_cb (CcInputChooser *self)
+{
+  const char *search_text = gtk_editable_get_text (GTK_EDITABLE (self->filter_entry));
+
+  if (search_text && g_strcmp0 (search_text, "") != 0)
+    gtk_editable_set_text (GTK_EDITABLE (self->filter_entry), "");
+  else
+    adw_dialog_close (ADW_DIALOG (self));
 }
 
 static void
@@ -655,7 +723,6 @@ add_default_row (CcInputChooser *self,
   info->default_input_source_row = input_source_row_new (self, type, id);
   if (info->default_input_source_row)
     {
-      gtk_widget_show (GTK_WIDGET (info->default_input_source_row));
       g_object_ref_sink (GTK_WIDGET (info->default_input_source_row));
       g_object_set_data (G_OBJECT (info->default_input_source_row), "default", GINT_TO_POINTER (TRUE));
       g_object_set_data (G_OBJECT (info->default_input_source_row), "locale-info", info);
@@ -688,7 +755,6 @@ add_rows_to_table (CcInputChooser *self,
       if (g_strcmp0 (id, default_id))
         {
           row = input_source_row_new (self, type, id);
-          gtk_widget_show (GTK_WIDGET (row));
           if (row)
             {
               g_object_set_data (G_OBJECT (row), "locale-info", info);
@@ -749,7 +815,7 @@ get_ibus_locale_infos (CcInputChooser *self)
   const gchar *engine_id;
   IBusEngineDesc *engine;
 
-  if (!self->ibus_engines || self->is_login)
+  if (!self->ibus_engines)
     return;
 
   g_hash_table_iter_init (&iter, self->ibus_engines);
@@ -851,6 +917,38 @@ add_ids_to_set (GHashTable *set,
     }
 }
 
+static GList *
+layout_lists_intersection (GList *first_list,
+                           GList *second_list)
+{
+  g_autoptr(GHashTable) first_set = NULL;
+  g_autoptr(GList) intersection_list = NULL;
+
+  first_set = g_hash_table_new (g_str_hash, g_str_equal);
+
+  while (first_list != NULL)
+    {
+      char *layout;
+
+      layout = first_list->data;
+      g_hash_table_insert (first_set, layout, layout);
+      first_list = first_list->next;
+    }
+
+  while (second_list != NULL)
+    {
+      char *layout;
+
+      layout = second_list->data;
+      if (g_hash_table_remove (first_set, layout))
+        intersection_list = g_list_prepend (intersection_list, layout);
+
+      second_list = second_list->next;
+    }
+
+  return g_steal_pointer (&intersection_list);
+}
+
 static void
 get_locale_infos (CcInputChooser *self)
 {
@@ -878,6 +976,7 @@ get_locale_infos (CcInputChooser *self)
       const gchar *type = NULL;
       const gchar *id = NULL;
       g_autoptr(GList) language_layouts = NULL;
+      g_autoptr(GList) locale_layouts = NULL;
 
       if (!gnome_parse_locale (*locale, &lang_code, &country_code, NULL, NULL))
         continue;
@@ -914,15 +1013,19 @@ get_locale_infos (CcInputChooser *self)
                                                        NULL, g_object_unref);
 
       language_layouts = gnome_xkb_info_get_layouts_for_language (self->xkb_info, lang_code);
-      add_rows_to_table (self, info, language_layouts, INPUT_SOURCE_TYPE_XKB, id);
-      add_ids_to_set (layouts_with_locale, language_layouts);
 
       if (country_code != NULL)
         {
           g_autoptr(GList) country_layouts = gnome_xkb_info_get_layouts_for_country (self->xkb_info, country_code);
-          add_rows_to_table (self, info, country_layouts, INPUT_SOURCE_TYPE_XKB, id);
-          add_ids_to_set (layouts_with_locale, country_layouts);
+          locale_layouts = layout_lists_intersection (language_layouts, country_layouts);
         }
+      else
+        {
+          locale_layouts = g_steal_pointer (&language_layouts);
+        }
+
+      add_rows_to_table (self, info, locale_layouts, INPUT_SOURCE_TYPE_XKB, id);
+      add_ids_to_set (layouts_with_locale, locale_layouts);
     }
 
   /* Add a "Other" locale to hold the remaining input sources */
@@ -951,7 +1054,7 @@ on_filter_entry_key_release_event_cb (CcInputChooser *self, GdkEventKey *event)
   if (event->keyval == GDK_KEY_Escape) {
     self->showing_extra = FALSE;
     gtk_entry_set_text (GTK_ENTRY (self->filter_entry), "");
-    gtk_widget_hide (GTK_WIDGET (self->filter_entry));
+    gtk_widget_set_visible (GTK_WIDGET (self->filter_entry), FALSE);
     g_clear_pointer (&self->filter_words, g_strfreev);
     show_locale_rows (self);
   }
@@ -959,6 +1062,45 @@ on_filter_entry_key_release_event_cb (CcInputChooser *self, GdkEventKey *event)
   return FALSE;
 }
  */
+
+static void
+on_locale_infos_loaded_cb (GObject      *source_object,
+                           GAsyncResult *result,
+                           gpointer      user_data)
+{
+  CcInputChooser *self = CC_INPUT_CHOOSER (source_object);
+
+  gtk_stack_set_visible_child_name (self->input_sources_stack, "input-sources-page");
+}
+
+static void
+cc_input_chooser_load_locale_infos_thread (GTask        *task,
+                                           gpointer      source_object,
+                                           gpointer      task_data,
+                                           GCancellable *cancellable)
+{
+  CcInputChooser *self = CC_INPUT_CHOOSER (source_object);
+
+  get_locale_infos (self);
+#ifdef HAVE_IBUS
+  get_ibus_locale_infos (self);
+#endif  /* HAVE_IBUS */
+  show_locale_rows (self);
+
+  g_task_return_pointer (task, NULL, NULL);
+}
+
+static void
+cc_input_chooser_load_locale_infos_async (CcInputChooser      *self,
+                                          GCancellable        *cancellable,
+                                          GAsyncReadyCallback  callback,
+                                          gpointer             user_data)
+{
+  g_autoptr(GTask) task = g_task_new (self, cancellable, callback, user_data);
+
+  g_task_run_in_thread (task, cc_input_chooser_load_locale_infos_thread);
+}
+
 
 static void
 cc_input_chooser_dispose (GObject *object)
@@ -987,15 +1129,24 @@ cc_input_chooser_class_init (CcInputChooserClass *klass)
 
   gtk_widget_class_set_template_from_resource (widget_class, "/org/gnome/control-center/keyboard/cc-input-chooser.ui");
 
+  signals[SIGNAL_SOURCE_SELECTED] = g_signal_new ("source-selected",
+                                                  CC_TYPE_INPUT_CHOOSER,
+                                                  G_SIGNAL_RUN_LAST,
+                                                  0, NULL, NULL, NULL,
+                                                  G_TYPE_NONE,
+                                                  1,
+                                                  CC_TYPE_INPUT_SOURCE);
+
   gtk_widget_class_bind_template_child (widget_class, CcInputChooser, add_button);
   gtk_widget_class_bind_template_child (widget_class, CcInputChooser, filter_entry);
   gtk_widget_class_bind_template_child (widget_class, CcInputChooser, input_sources_listbox);
-  gtk_widget_class_bind_template_child (widget_class, CcInputChooser, login_label);
-  gtk_widget_class_bind_template_child (widget_class, CcInputChooser, scroll_adjustment);
+  gtk_widget_class_bind_template_child (widget_class, CcInputChooser, input_sources_stack);
 
   gtk_widget_class_bind_template_callback (widget_class, on_input_sources_listbox_row_activated_cb);
   gtk_widget_class_bind_template_callback (widget_class, on_input_sources_listbox_selected_rows_changed_cb);
   gtk_widget_class_bind_template_callback (widget_class, on_filter_entry_search_changed_cb);
+  gtk_widget_class_bind_template_callback (widget_class, on_add_button_clicked_cb);
+  gtk_widget_class_bind_template_callback (widget_class, on_stop_search_cb);
   //gtk_widget_class_bind_template_callback (widget_class, on_filter_entry_key_release_event_cb);
 }
 
@@ -1003,42 +1154,30 @@ void
 cc_input_chooser_init (CcInputChooser *self)
 {
   gtk_widget_init_template (GTK_WIDGET (self));
-
-  gtk_search_entry_set_key_capture_widget (self->filter_entry, GTK_WIDGET (self));
 }
 
 CcInputChooser *
-cc_input_chooser_new (gboolean      is_login,
-                      GnomeXkbInfo *xkb_info,
+cc_input_chooser_new (GnomeXkbInfo *xkb_info,
                       GHashTable   *ibus_engines)
 {
   CcInputChooser *self;
 
-  self = g_object_new (CC_TYPE_INPUT_CHOOSER,
-                       "use-header-bar", 1,
-                       NULL);
+  self = g_object_new (CC_TYPE_INPUT_CHOOSER, NULL);
 
-  self->is_login = is_login;
   self->xkb_info = g_object_ref (xkb_info);
   if (ibus_engines)
     self->ibus_engines = g_hash_table_ref (ibus_engines);
 
   self->more_row = g_object_ref_sink (more_row_new ());
-  gtk_widget_show (GTK_WIDGET (self->more_row));
   self->no_results = g_object_ref_sink (no_results_widget_new ());
-  gtk_widget_show (self->no_results);
 
   gtk_list_box_set_filter_func (self->input_sources_listbox, list_filter, self, NULL);
   gtk_list_box_set_sort_func (self->input_sources_listbox, list_sort, self, NULL);
 
-  if (self->is_login)
-    gtk_widget_show (GTK_WIDGET (self->login_label));
-
-  get_locale_infos (self);
-#ifdef HAVE_IBUS
-  get_ibus_locale_infos (self);
-#endif  /* HAVE_IBUS */
-  show_locale_rows (self);
+  cc_input_chooser_load_locale_infos_async (self,
+                                            NULL,
+                                            on_locale_infos_loaded_cb,
+                                            NULL);
 
   return self;
 }
