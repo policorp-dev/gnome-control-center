@@ -145,8 +145,6 @@ emit_added_in_idle (CcBackgroundXml *xml,
 }
 
 #define NONE "(none)"
-#define UNSET_FLAG(flag) G_STMT_START{ (flags&=~(flag)); }G_STMT_END
-#define SET_FLAG(flag) G_STMT_START{ (flags|=flag); }G_STMT_END
 
 static gboolean
 cc_background_xml_load_xml_internal (CcBackgroundXml *xml,
@@ -173,12 +171,12 @@ cc_background_xml_load_xml_internal (CcBackgroundXml *xml,
   for (list = root->children; list != NULL; list = list->next) {
     if (!strcmp ((gchar *)list->name, "wallpaper")) {
       g_autoptr(CcBackgroundItem) item = NULL;
-      CcBackgroundItemFlags flags;
       g_autofree gchar *uri = NULL;
       g_autofree gchar *cname = NULL;
       g_autofree gchar *id = NULL;
+      g_autofree gchar *bg_uri = NULL;
+      g_autofree gchar *bg_uri_dark = NULL;
 
-      flags = 0;
       item = cc_background_item_new (NULL);
 
       g_object_set (G_OBJECT (item),
@@ -192,7 +190,6 @@ cc_background_xml_load_xml_internal (CcBackgroundXml *xml,
 	} else if (!strcmp ((gchar *)wpa->name, "filename")) {
 	  if (wpa->last != NULL && wpa->last->content != NULL) {
 	    gchar *content = g_strstrip ((gchar *)wpa->last->content);
-	    g_autofree gchar *bg_uri = NULL;
 
 	    /* FIXME same rubbish as in other parts of the code */
 	    if (strcmp (content, NONE) == 0) {
@@ -205,7 +202,6 @@ cc_background_xml_load_xml_internal (CcBackgroundXml *xml,
 	      file = g_file_new_for_commandline_arg_and_cwd (content, dirname);
 	      bg_uri = g_file_get_uri (file);
 	    }
-	    SET_FLAG(CC_BACKGROUND_ITEM_HAS_URI);
 	    g_object_set (G_OBJECT (item), "uri", bg_uri, NULL);
 	  } else {
 	    break;
@@ -213,21 +209,19 @@ cc_background_xml_load_xml_internal (CcBackgroundXml *xml,
 	} else if (!strcmp ((gchar *)wpa->name, "filename-dark")) {
 	  if (wpa->last != NULL && wpa->last->content != NULL) {
 	    gchar *content = g_strstrip ((gchar *)wpa->last->content);
-	    g_autofree gchar *bg_uri = NULL;
 
 	    /* FIXME same rubbish as in other parts of the code */
 	    if (strcmp (content, NONE) == 0) {
-	      bg_uri = NULL;
+	      bg_uri_dark = NULL;
 	    } else {
 	      g_autoptr(GFile) file = NULL;
 	      g_autofree gchar *dirname = NULL;
 
 	      dirname = g_path_get_dirname (filename);
 	      file = g_file_new_for_commandline_arg_and_cwd (content, dirname);
-	      bg_uri = g_file_get_uri (file);
+	      bg_uri_dark = g_file_get_uri (file);
 	    }
-	    SET_FLAG(CC_BACKGROUND_ITEM_HAS_URI_DARK);
-	    g_object_set (G_OBJECT (item), "uri-dark", bg_uri, NULL);
+	    g_object_set (G_OBJECT (item), "uri-dark", bg_uri_dark, NULL);
 	  } else {
 	    break;
 	  }
@@ -259,28 +253,24 @@ cc_background_xml_load_xml_internal (CcBackgroundXml *xml,
 	} else if (!strcmp ((gchar *)wpa->name, "options")) {
 	  if (wpa->last != NULL) {
 	    g_object_set (G_OBJECT (item), "placement",
-			  enum_string_to_value (G_DESKTOP_TYPE_DESKTOP_BACKGROUND_STYLE,
+			  enum_string_to_value (G_DESKTOP_TYPE_BACKGROUND_STYLE,
 						g_strstrip ((gchar *)wpa->last->content)), NULL);
-	    SET_FLAG(CC_BACKGROUND_ITEM_HAS_PLACEMENT);
 	  }
 	} else if (!strcmp ((gchar *)wpa->name, "shade_type")) {
 	  if (wpa->last != NULL) {
 	    g_object_set (G_OBJECT (item), "shading",
-			  enum_string_to_value (G_DESKTOP_TYPE_DESKTOP_BACKGROUND_SHADING,
+			  enum_string_to_value (G_DESKTOP_TYPE_BACKGROUND_SHADING,
 						g_strstrip ((gchar *)wpa->last->content)), NULL);
-	    SET_FLAG(CC_BACKGROUND_ITEM_HAS_SHADING);
 	  }
 	} else if (!strcmp ((gchar *)wpa->name, "pcolor")) {
 	  if (wpa->last != NULL) {
 	    g_object_set (G_OBJECT (item), "primary-color",
 			  g_strstrip ((gchar *)wpa->last->content), NULL);
-	    SET_FLAG(CC_BACKGROUND_ITEM_HAS_PCOLOR);
 	  }
 	} else if (!strcmp ((gchar *)wpa->name, "scolor")) {
 	  if (wpa->last != NULL) {
 	    g_object_set (G_OBJECT (item), "secondary-color",
 			  g_strstrip ((gchar *)wpa->last->content), NULL);
-	    SET_FLAG(CC_BACKGROUND_ITEM_HAS_SCOLOR);
 	  }
 	} else if (!strcmp ((gchar *)wpa->name, "source_url")) {
 	   if (wpa->last != NULL) {
@@ -318,14 +308,16 @@ cc_background_xml_load_xml_internal (CcBackgroundXml *xml,
       /* FIXME, this is a broken way of doing,
        * need to use proper code here */
       uri = g_filename_to_uri (filename, NULL, NULL);
-      id = g_strdup_printf ("%s#%s", uri, cname);
+      if (bg_uri || bg_uri_dark)
+        id = g_strdup_printf ("%s#%s#%s", uri, cname, bg_uri ? bg_uri : bg_uri_dark);
+      else
+        id = g_strdup_printf ("%s#%s", uri, cname);
 
       /* Make sure we don't already have this one and that filename exists */
       if (g_hash_table_lookup (xml->wp_hash, id) != NULL) {
 	continue;
       }
 
-      g_object_set (G_OBJECT (item), "flags", flags, NULL);
       g_hash_table_insert (xml->wp_hash,
                            g_strdup (id),
                            g_object_ref (item));
@@ -342,11 +334,10 @@ cc_background_xml_load_xml_internal (CcBackgroundXml *xml,
 }
 
 static void
-gnome_wp_file_changed (GFileMonitor *monitor,
+gnome_wp_file_changed (CcBackgroundXml *xml,
 		       GFile *file,
 		       GFile *other_file,
-		       GFileMonitorEvent event_type,
-		       CcBackgroundXml *data)
+		       GFileMonitorEvent event_type)
 {
   g_autofree gchar *filename = NULL;
 
@@ -354,7 +345,7 @@ gnome_wp_file_changed (GFileMonitor *monitor,
   case G_FILE_MONITOR_EVENT_CHANGED:
   case G_FILE_MONITOR_EVENT_CREATED:
     filename = g_file_get_path (file);
-    cc_background_xml_load_xml_internal (data, filename, FALSE);
+    cc_background_xml_load_xml_internal (xml, filename, FALSE);
     break;
   default:
     break;
@@ -381,9 +372,9 @@ cc_background_xml_add_monitor (GFile      *directory,
     return;
   }
 
-  g_signal_connect (monitor, "changed",
-                    G_CALLBACK (gnome_wp_file_changed),
-                    data);
+  g_signal_connect_swapped (monitor, "changed",
+                            G_CALLBACK (gnome_wp_file_changed),
+                            data);
 
   data->monitors = g_slist_prepend (data->monitors, monitor);
 }
@@ -579,8 +570,8 @@ cc_background_xml_save (CcBackgroundItem *item,
 		"flags", &flags,
 		NULL);
 
-  placement_str = enum_to_str (G_DESKTOP_TYPE_DESKTOP_BACKGROUND_STYLE, placement);
-  shading_str = enum_to_str (G_DESKTOP_TYPE_DESKTOP_BACKGROUND_SHADING, shading);
+  placement_str = enum_to_str (G_DESKTOP_TYPE_BACKGROUND_STYLE, placement);
+  shading_str = enum_to_str (G_DESKTOP_TYPE_BACKGROUND_SHADING, shading);
 
   wallpaper = xmlNewChild (root, NULL, (xmlChar *)"wallpaper", NULL);
   xml_item = xmlNewTextChild (wallpaper, NULL, (xmlChar *)"name", (xmlChar *)name);
@@ -627,10 +618,7 @@ cc_background_xml_finalize (GObject *object)
         g_slist_free_full (xml->monitors, g_object_unref);
 
 	g_clear_pointer (&xml->wp_hash, g_hash_table_destroy);
-	if (xml->item_added_id != 0) {
-		g_source_remove (xml->item_added_id);
-		xml->item_added_id = 0;
-	}
+	g_clear_handle_id (&xml->item_added_id, g_source_remove);
 	g_clear_pointer (&xml->item_added_queue, g_async_queue_unref);
 
         G_OBJECT_CLASS (cc_background_xml_parent_class)->finalize (object);
@@ -665,5 +653,5 @@ cc_background_xml_init (CcBackgroundXml *xml)
 CcBackgroundXml *
 cc_background_xml_new (void)
 {
-	return CC_BACKGROUND_XML (g_object_new (CC_TYPE_BACKGROUND_XML, NULL));
+	return g_object_new (CC_TYPE_BACKGROUND_XML, NULL);
 }

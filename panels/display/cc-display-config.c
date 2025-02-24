@@ -114,6 +114,12 @@ cc_display_mode_get_preferred_scale (CcDisplayMode *self)
   return CC_DISPLAY_MODE_GET_CLASS (self)->get_preferred_scale (self);
 }
 
+CcDisplayModeRefreshRateMode
+cc_display_mode_get_refresh_rate_mode (CcDisplayMode *self)
+{
+  return CC_DISPLAY_MODE_GET_CLASS (self)->get_refresh_rate_mode (self);
+}
+
 gboolean
 cc_display_mode_is_interlaced (CcDisplayMode *self)
 {
@@ -230,6 +236,24 @@ cc_display_monitor_get_connector_name (CcDisplayMonitor *self)
   return CC_DISPLAY_MONITOR_GET_CLASS (self)->get_connector_name (self);
 }
 
+const char *
+cc_display_monitor_get_vendor_name (CcDisplayMonitor *self)
+{
+  return CC_DISPLAY_MONITOR_GET_CLASS (self)->get_vendor_name (self);
+}
+
+const char *
+cc_display_monitor_get_product_name (CcDisplayMonitor *self)
+{
+  return CC_DISPLAY_MONITOR_GET_CLASS (self)->get_product_name (self);
+}
+
+const char *
+cc_display_monitor_get_product_serial (CcDisplayMonitor *self)
+{
+  return CC_DISPLAY_MONITOR_GET_CLASS (self)->get_product_serial (self);
+}
+
 gboolean
 cc_display_monitor_is_builtin (CcDisplayMonitor *self)
 {
@@ -291,6 +315,12 @@ cc_display_monitor_get_geometry (CcDisplayMonitor *self, int *x, int *y, int *w,
   return CC_DISPLAY_MONITOR_GET_CLASS (self)->get_geometry (self, x, y, w, h);
 }
 
+int
+cc_display_monitor_get_min_freq (CcDisplayMonitor *self)
+{
+  return CC_DISPLAY_MONITOR_GET_CLASS (self)->get_min_freq (self);
+}
+
 CcDisplayMode *
 cc_display_monitor_get_mode (CcDisplayMonitor *self)
 {
@@ -313,6 +343,41 @@ GList *
 cc_display_monitor_get_modes (CcDisplayMonitor *self)
 {
   return CC_DISPLAY_MONITOR_GET_CLASS (self)->get_modes (self);
+}
+
+gboolean
+cc_display_monitor_supports_variable_refresh_rate (CcDisplayMonitor *self)
+{
+  return CC_DISPLAY_MONITOR_GET_CLASS (self)->supports_variable_refresh_rate (self);
+}
+
+GList *
+cc_display_monitor_get_supported_color_modes (CcDisplayMonitor *self)
+{
+  return CC_DISPLAY_MONITOR_GET_CLASS (self)->get_supported_color_modes (self);
+}
+
+gboolean
+cc_display_monitor_supports_color_mode (CcDisplayMonitor   *self,
+                                        CcDisplayColorMode  color_mode)
+{
+  GList *supported_color_modes =
+    cc_display_monitor_get_supported_color_modes (self);
+
+  return !!g_list_find (supported_color_modes, GUINT_TO_POINTER (color_mode));
+}
+
+CcDisplayColorMode
+cc_display_monitor_get_color_mode (CcDisplayMonitor *self)
+{
+  return CC_DISPLAY_MONITOR_GET_CLASS (self)->get_color_mode (self);
+}
+
+void
+cc_display_monitor_set_color_mode (CcDisplayMonitor   *self,
+                                   CcDisplayColorMode  color_mode)
+{
+  CC_DISPLAY_MONITOR_GET_CLASS (self)->set_color_mode (self, color_mode);
 }
 
 gboolean
@@ -350,6 +415,13 @@ void
 cc_display_monitor_set_compatible_clone_mode (CcDisplayMonitor *self, CcDisplayMode *m)
 {
   return CC_DISPLAY_MONITOR_GET_CLASS (self)->set_mode (self, m);
+}
+
+void
+cc_display_monitor_set_refresh_rate_mode (CcDisplayMonitor             *self,
+                                          CcDisplayModeRefreshRateMode  refresh_rate_mode)
+{
+  return CC_DISPLAY_MONITOR_GET_CLASS (self)->set_refresh_rate_mode (self, refresh_rate_mode);
 }
 
 void
@@ -465,7 +537,6 @@ cc_display_config_constructed (GObject *object)
   CcDisplayConfigPrivate *priv = cc_display_config_get_instance_private (self);
   GList *monitors = cc_display_config_get_monitors (self);
   GList *item;
-  gint ui_number = 1;
 
   for (item = monitors; item != NULL; item = item->next)
     {
@@ -477,16 +548,7 @@ cc_display_config_constructed (GObject *object)
         priv->ui_sorted_monitors = g_list_append (priv->ui_sorted_monitors, monitor);
     }
 
-  for (item = priv->ui_sorted_monitors; item != NULL; item = item->next)
-    {
-      CcDisplayMonitor *monitor = item->data;
-      char *ui_name;
-      ui_name = make_output_ui_name (monitor);
-
-      cc_display_monitor_set_ui_info (monitor, ui_number, ui_name);
-
-      ui_number += 1;
-    }
+  cc_display_config_update_ui_numbers_names(self);
 }
 
 static void
@@ -662,4 +724,31 @@ gboolean
 cc_display_config_get_panel_orientation_managed (CcDisplayConfig *self)
 {
   return CC_DISPLAY_CONFIG_GET_CLASS (self)->get_panel_orientation_managed (self);
+}
+
+void
+cc_display_config_update_ui_numbers_names (CcDisplayConfig *self)
+{
+  CcDisplayConfigPrivate *priv = cc_display_config_get_instance_private (self);
+  GList *item;
+  gint ui_number = 1;
+  for (item = priv->ui_sorted_monitors; item != NULL; item = item->next)
+    {
+      CcDisplayMonitor *monitor = item->data;
+      char *ui_name;
+      gint current_ui_number = 0;
+
+      ui_name = make_output_ui_name (monitor);
+
+      /* Prevents gaps in monitor numbering. Monitors
+       * with number 0 will not be visible in the UI.
+       */
+      if (cc_display_monitor_is_usable (monitor))
+        {
+          current_ui_number = ui_number;
+          ui_number += 1;
+        }
+
+      cc_display_monitor_set_ui_info (monitor, current_ui_number, ui_name);
+    }
 }

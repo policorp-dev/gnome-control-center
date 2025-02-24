@@ -25,7 +25,7 @@
 
 G_BEGIN_DECLS
 
-#define CC_TYPE_DISPLAY_SETTINGS cc_display_settings_get_type ()
+#define CC_TYPE_DISPLAY_SETTINGS (cc_display_settings_get_type ())
 G_DECLARE_FINAL_TYPE (CcDisplaySettings, cc_display_settings, CC, DISPLAY_SETTINGS, GtkBox);
 
 CcDisplaySettings*  cc_display_settings_new                 (void);
@@ -40,7 +40,7 @@ CcDisplayMonitor*   cc_display_settings_get_selected_output   (CcDisplaySettings
 void                cc_display_settings_set_selected_output   (CcDisplaySettings    *settings,
                                                                CcDisplayMonitor     *output);
 void                cc_display_settings_refresh_layout        (CcDisplaySettings    *settings,
-                                                               gboolean              folded);
+                                                               gboolean              collapsed);
 void                cc_display_settings_set_multimonitor      (CcDisplaySettings    *self,
                                                                gboolean              multimonitor);
 

@@ -45,48 +45,66 @@ struct _CEPageIP4
         GtkLabel          *address_gateway_label;
         GtkLabel          *address_netmask_label;
         GtkSizeGroup      *address_sizegroup;
+        GtkLabel          *auto_dns_label;
         GtkSwitch         *auto_dns_switch;
+        GtkLabel          *auto_routes_label;
         GtkSwitch         *auto_routes_switch;
-        GtkCheckButton    *automatic_radio;
         GtkBox            *content_box;
-        GtkCheckButton    *disabled_radio;
+        GtkBox            *dns_box;
         GtkEntry          *dns_entry;
-        GtkCheckButton    *local_radio;
         GtkGrid           *main_box;
-        GtkCheckButton    *manual_radio;
         GtkCheckButton    *never_default_check;
-        GtkLabel          *routes_address_label;
         GtkBox            *routes_box;
+        GtkBox            *route_config_box;
+        GtkLabel          *routes_address_label;
         GtkLabel          *routes_gateway_label;
-        GtkLabel          *routes_metric_label;
-        GtkSizeGroup      *routes_metric_sizegroup;
         GtkLabel          *routes_netmask_label;
+        GtkLabel          *routes_metric_label;
+        GtkSizeGroup      *routes_address_sizegroup;
+        GtkSizeGroup      *routes_gateway_sizegroup;
+        GtkSizeGroup      *routes_netmask_sizegroup;
+        GtkSizeGroup      *routes_metric_sizegroup;
         GtkSizeGroup      *routes_sizegroup;
-        GtkCheckButton    *shared_radio;
 
         NMSettingIPConfig *setting;
 
         GtkWidget      *address_list;
         GtkWidget      *routes_list;
+
+        GActionGroup      *method_group;
 };
 
 static void ce_page_iface_init (CEPageInterface *);
 
 G_DEFINE_TYPE_WITH_CODE (CEPageIP4, ce_page_ip4, ADW_TYPE_BIN,
-                         G_IMPLEMENT_INTERFACE (ce_page_get_type (), ce_page_iface_init))
+                         G_IMPLEMENT_INTERFACE (CE_TYPE_PAGE, ce_page_iface_init))
 
 enum {
         METHOD_COL_NAME,
         METHOD_COL_METHOD
 };
 
-enum {
-        IP4_METHOD_AUTO,
-        IP4_METHOD_MANUAL,
-        IP4_METHOD_LINK_LOCAL,
-        IP4_METHOD_SHARED,
-        IP4_METHOD_DISABLED
-};
+static void
+sync_dns_entry_warning (CEPageIP4 *self)
+{
+        g_autoptr(GVariant) method_variant = NULL;
+        const gchar *method;
+
+        method_variant = g_action_group_get_action_state (self->method_group, "ip4method");
+        method = g_variant_get_string (method_variant, NULL);
+
+        if (gtk_entry_get_text_length (self->dns_entry) &&
+            gtk_switch_get_active (self->auto_dns_switch) &&
+            g_strcmp0 (method, "automatic") == 0) {
+                gtk_entry_set_icon_from_icon_name (self->dns_entry, GTK_ENTRY_ICON_SECONDARY, "dialog-warning-symbolic");
+                gtk_entry_set_icon_tooltip_text (self->dns_entry, GTK_ENTRY_ICON_SECONDARY, _("Automatic DNS is enabled. Did you intend to disable Automatic DNS?"));
+                gtk_widget_add_css_class (GTK_WIDGET (self->dns_entry), "warning");
+        } else {
+                gtk_entry_set_icon_from_icon_name (self->dns_entry, GTK_ENTRY_ICON_SECONDARY, NULL);
+                gtk_entry_set_icon_tooltip_text (self->dns_entry, GTK_ENTRY_ICON_SECONDARY, NULL);
+                gtk_widget_remove_css_class (GTK_WIDGET (self->dns_entry), "warning");
+        }
+}
 
 static void
 method_changed (CEPageIP4 *self)
@@ -94,22 +112,36 @@ method_changed (CEPageIP4 *self)
         gboolean addr_enabled;
         gboolean dns_enabled;
         gboolean routes_enabled;
+        gboolean auto_enabled;
+        g_autoptr(GVariant) method_variant = NULL;
+        const gchar *method;
 
-        if (gtk_check_button_get_active (GTK_CHECK_BUTTON (self->disabled_radio)) ||
-            gtk_check_button_get_active (GTK_CHECK_BUTTON (self->shared_radio))) {
+        method_variant = g_action_group_get_action_state (self->method_group, "ip4method");
+        method = g_variant_get_string (method_variant, NULL);
+
+        if (g_str_equal (method, "disabled") ||
+            g_str_equal (method, "shared")) {
                 addr_enabled = FALSE;
                 dns_enabled = FALSE;
                 routes_enabled = FALSE;
+                auto_enabled = FALSE;
         } else {
-                addr_enabled = gtk_check_button_get_active (GTK_CHECK_BUTTON (self->manual_radio));
-                dns_enabled = !gtk_check_button_get_active (GTK_CHECK_BUTTON (self->local_radio));
-                routes_enabled = !gtk_check_button_get_active (GTK_CHECK_BUTTON (self->local_radio));
+                addr_enabled = g_str_equal (method, "manual");
+                dns_enabled = !g_str_equal (method, "local");
+                routes_enabled = !g_str_equal (method, "local");
+                auto_enabled = g_str_equal (method, "automatic");
         }
 
         gtk_widget_set_visible (GTK_WIDGET (self->address_box), addr_enabled);
-        gtk_widget_set_sensitive (GTK_WIDGET (self->dns_entry), dns_enabled);
-        gtk_widget_set_sensitive (GTK_WIDGET (self->routes_list), routes_enabled);
-        gtk_widget_set_sensitive (GTK_WIDGET (self->never_default_check), routes_enabled);
+        gtk_widget_set_sensitive (GTK_WIDGET (self->dns_box), dns_enabled);
+        gtk_widget_set_sensitive (GTK_WIDGET (self->routes_box), routes_enabled);
+
+        gtk_widget_set_sensitive (GTK_WIDGET (self->auto_dns_label), auto_enabled);
+        gtk_widget_set_sensitive (GTK_WIDGET (self->auto_dns_switch), auto_enabled);
+        gtk_widget_set_sensitive (GTK_WIDGET (self->auto_routes_label), auto_enabled);
+        gtk_widget_set_sensitive (GTK_WIDGET (self->auto_routes_switch), auto_enabled);
+
+        sync_dns_entry_warning (self);
 
         ce_page_changed (CE_PAGE (self));
 }
@@ -321,6 +353,7 @@ add_dns_section (CEPageIP4 *self)
 
         gtk_switch_set_active (self->auto_dns_switch, !nm_setting_ip_config_get_ignore_auto_dns (self->setting));
         g_signal_connect_object (self->auto_dns_switch, "notify::active", G_CALLBACK (ce_page_changed), self, G_CONNECT_SWAPPED);
+        g_signal_connect_object (self->auto_dns_switch, "notify::active", G_CALLBACK (sync_dns_entry_warning), self, G_CONNECT_SWAPPED);
 
         string = g_string_new ("");
 
@@ -338,6 +371,9 @@ add_dns_section (CEPageIP4 *self)
         gtk_editable_set_text (GTK_EDITABLE (self->dns_entry), string->str);
 
         g_signal_connect_object (self->dns_entry, "notify::text", G_CALLBACK (ce_page_changed), self, G_CONNECT_SWAPPED);
+        g_signal_connect_object (self->dns_entry, "notify::text", G_CALLBACK (sync_dns_entry_warning), self, G_CONNECT_SWAPPED);
+
+        sync_dns_entry_warning (self);
 
         g_string_free (string, TRUE);
 }
@@ -372,6 +408,8 @@ add_route_row (CEPageIP4   *self,
                                         -1);
         gtk_box_append (GTK_BOX (row_box), widget);
 
+        gtk_size_group_add_widget (self->routes_address_sizegroup, widget);
+
         widget = GTK_WIDGET (ce_netmask_entry_new ());
         g_signal_connect_object (widget, "changed", G_CALLBACK (ce_page_changed), self, G_CONNECT_SWAPPED);
         g_signal_connect_object (widget, "activate", G_CALLBACK (ensure_empty_routes_row), self, G_CONNECT_SWAPPED);
@@ -384,6 +422,8 @@ add_route_row (CEPageIP4   *self,
                                         -1);
         gtk_box_append (GTK_BOX (row_box), widget);
 
+        gtk_size_group_add_widget (self->routes_netmask_sizegroup, widget);
+
         widget = GTK_WIDGET (ce_ip_address_entry_new (AF_INET));
         g_signal_connect_object (widget, "changed", G_CALLBACK (ce_page_changed), self, G_CONNECT_SWAPPED);
         g_signal_connect_object (widget, "activate", G_CALLBACK (ensure_empty_routes_row), self, G_CONNECT_SWAPPED);
@@ -395,6 +435,8 @@ add_route_row (CEPageIP4   *self,
                                         GTK_ACCESSIBLE_RELATION_LABELLED_BY, self->routes_gateway_label, NULL,
                                         -1);
         gtk_box_append (GTK_BOX (row_box), widget);
+
+        gtk_size_group_add_widget (self->routes_gateway_sizegroup, widget);
 
         widget = gtk_entry_new ();
         g_signal_connect_object (widget, "changed", G_CALLBACK (ce_page_changed), self, G_CONNECT_SWAPPED);
@@ -443,14 +485,14 @@ ensure_empty_routes_row (CEPageIP4 *self)
 }
 
 static void
-add_routes_box (CEPageIP4 *self)
+add_route_config_box (CEPageIP4 *self)
 {
         GtkWidget *list;
         gint i;
 
         self->routes_list = list = gtk_list_box_new ();
         gtk_list_box_set_selection_mode (GTK_LIST_BOX (list), GTK_SELECTION_NONE);
-        gtk_box_append (GTK_BOX (self->routes_box), list);
+        gtk_box_append (GTK_BOX (self->route_config_box), list);
         gtk_switch_set_active (self->auto_routes_switch, !nm_setting_ip_config_get_ignore_auto_routes (self->setting));
         g_signal_connect_object (self->auto_routes_switch, "notify::active", G_CALLBACK (ce_page_changed), self, G_CONNECT_SWAPPED);
 
@@ -480,62 +522,30 @@ static void
 connect_ip4_page (CEPageIP4 *self)
 {
         const gchar *str_method;
-        guint method;
+        gchar *method;
 
         add_address_box (self);
         add_dns_section (self);
-        add_routes_box (self);
+        add_route_config_box (self);
 
         str_method = nm_setting_ip_config_get_method (self->setting);
-        g_signal_connect_object (self->disabled_radio, "notify::active", G_CALLBACK (ce_page_changed), self, G_CONNECT_SWAPPED);
-        g_object_bind_property (self->disabled_radio, "active",
-                                self->content_box, "sensitive",
-                                G_BINDING_SYNC_CREATE | G_BINDING_INVERT_BOOLEAN);
 
-        g_signal_connect_object (self->shared_radio, "notify::active", G_CALLBACK (ce_page_changed), self, G_CONNECT_SWAPPED);
-        g_object_bind_property (self->shared_radio, "active",
-                                self->content_box, "sensitive",
-                                G_BINDING_SYNC_CREATE | G_BINDING_INVERT_BOOLEAN);
-
-        method = IP4_METHOD_AUTO;
+        method = "automatic";
         if (g_strcmp0 (str_method, NM_SETTING_IP4_CONFIG_METHOD_LINK_LOCAL) == 0) {
-                method = IP4_METHOD_LINK_LOCAL;
+                method = "local";
         } else if (g_strcmp0 (str_method, NM_SETTING_IP4_CONFIG_METHOD_MANUAL) == 0) {
-                method = IP4_METHOD_MANUAL;
+                method = "manual";
         } else if (g_strcmp0 (str_method, NM_SETTING_IP4_CONFIG_METHOD_SHARED) == 0) {
-                method = IP4_METHOD_SHARED;
+                method = "shared";
         } else if (g_strcmp0 (str_method, NM_SETTING_IP4_CONFIG_METHOD_DISABLED) == 0) {
-                method = IP4_METHOD_DISABLED;
+                method = "disabled";
         }
 
         gtk_check_button_set_active (GTK_CHECK_BUTTON (self->never_default_check),
                                      nm_setting_ip_config_get_never_default (self->setting));
         g_signal_connect_object (self->never_default_check, "toggled", G_CALLBACK (ce_page_changed), self, G_CONNECT_SWAPPED);
 
-        g_signal_connect_object (self->automatic_radio, "toggled", G_CALLBACK (method_changed), self, G_CONNECT_SWAPPED);
-        g_signal_connect_object (self->local_radio, "toggled", G_CALLBACK (method_changed), self, G_CONNECT_SWAPPED);
-        g_signal_connect_object (self->manual_radio, "toggled", G_CALLBACK (method_changed), self, G_CONNECT_SWAPPED);
-        g_signal_connect_object (self->disabled_radio, "toggled", G_CALLBACK (method_changed), self, G_CONNECT_SWAPPED);
-
-        switch (method) {
-        case IP4_METHOD_AUTO:
-                gtk_check_button_set_active (GTK_CHECK_BUTTON (self->automatic_radio), TRUE);
-                break;
-        case IP4_METHOD_LINK_LOCAL:
-                gtk_check_button_set_active (GTK_CHECK_BUTTON (self->local_radio), TRUE);
-                break;
-        case IP4_METHOD_MANUAL:
-                gtk_check_button_set_active (GTK_CHECK_BUTTON (self->manual_radio), TRUE);
-                break;
-        case IP4_METHOD_SHARED:
-                gtk_check_button_set_active (GTK_CHECK_BUTTON (self->shared_radio), TRUE);
-                break;
-        case IP4_METHOD_DISABLED:
-                gtk_check_button_set_active (GTK_CHECK_BUTTON (self->disabled_radio), TRUE);
-                break;
-        default:
-                break;
-        }
+        g_action_group_change_action_state (self->method_group, "ip4method", g_variant_new_string (method));
 
         method_changed (self);
 }
@@ -544,6 +554,7 @@ static gboolean
 ui_to_setting (CEPageIP4 *self)
 {
         const gchar *method;
+        g_autoptr(GVariant) method_variant = NULL;
         gboolean ignore_auto_dns;
         gboolean ignore_auto_routes;
         gboolean never_default;
@@ -559,16 +570,20 @@ ui_to_setting (CEPageIP4 *self)
         gchar *dns_text = NULL;
         guint i;
 
-        if (gtk_check_button_get_active (GTK_CHECK_BUTTON (self->disabled_radio)))
+        method_variant = g_action_group_get_action_state (self->method_group, "ip4method");
+        method = g_variant_get_string (method_variant, NULL);
+        if (g_str_equal (method, "disabled"))
                 method = NM_SETTING_IP4_CONFIG_METHOD_DISABLED;
-        else if (gtk_check_button_get_active (GTK_CHECK_BUTTON (self->automatic_radio)))
+        else if (g_str_equal (method, "automatic"))
                 method = NM_SETTING_IP4_CONFIG_METHOD_AUTO;
-        else if (gtk_check_button_get_active (GTK_CHECK_BUTTON (self->local_radio)))
+        else if (g_str_equal (method, "local"))
                 method = NM_SETTING_IP4_CONFIG_METHOD_LINK_LOCAL;
-        else if (gtk_check_button_get_active (GTK_CHECK_BUTTON (self->manual_radio)))
+        else if (g_str_equal (method, "manual"))
                 method = NM_SETTING_IP4_CONFIG_METHOD_MANUAL;
-        else if (gtk_check_button_get_active (GTK_CHECK_BUTTON (self->shared_radio)))
+        else if (g_str_equal (method, "shared"))
                 method = NM_SETTING_IP4_CONFIG_METHOD_SHARED;
+        else
+                g_assert_not_reached ();
 
         addresses = g_ptr_array_new_with_free_func ((GDestroyNotify) nm_ip_address_unref);
         add_addresses = g_str_equal (method, NM_SETTING_IP4_CONFIG_METHOD_MANUAL);
@@ -652,6 +667,9 @@ ui_to_setting (CEPageIP4 *self)
                 }
         }
         g_clear_pointer (&dns_addresses, g_strfreev);
+
+        if (dns_text[0] == '\0')
+                widget_unset_error (GTK_WIDGET (self->dns_entry));
 
         if (dns_servers->len == 0) {
                 g_ptr_array_free (dns_servers, TRUE);
@@ -764,6 +782,17 @@ out:
         return ret;
 }
 
+static void
+on_ip4_method_activated_cb (GSimpleAction* action,
+                            GVariant* parameter,
+                            gpointer user_data)
+{
+        CEPageIP4 *self = CE_PAGE_IP4 (user_data);
+        g_simple_action_set_state (action, parameter);
+
+        method_changed (self);
+}
+
 static const gchar *
 ce_page_ip4_get_title (CEPage *page)
 {
@@ -784,6 +813,14 @@ ce_page_ip4_validate (CEPage        *self,
 static void
 ce_page_ip4_init (CEPageIP4 *self)
 {
+        const GActionEntry ip4_entries[] = {
+                { "ip4method", on_ip4_method_activated_cb, "s", "'automatic'", NULL, { 0 } },
+        };
+        self->method_group = G_ACTION_GROUP (g_simple_action_group_new ());
+
+        g_action_map_add_action_entries (G_ACTION_MAP (self->method_group), ip4_entries, G_N_ELEMENTS (ip4_entries), self);
+        gtk_widget_insert_action_group (GTK_WIDGET (self), "ip4page", G_ACTION_GROUP (self->method_group));
+
         gtk_widget_init_template (GTK_WIDGET (self));
 }
 
@@ -796,27 +833,29 @@ ce_page_ip4_class_init (CEPageIP4Class *klass)
 
         gtk_widget_class_bind_template_child (widget_class, CEPageIP4, address_box);
         gtk_widget_class_bind_template_child (widget_class, CEPageIP4, address_sizegroup);
+        gtk_widget_class_bind_template_child (widget_class, CEPageIP4, auto_dns_label);
         gtk_widget_class_bind_template_child (widget_class, CEPageIP4, auto_dns_switch);
+        gtk_widget_class_bind_template_child (widget_class, CEPageIP4, auto_routes_label);
         gtk_widget_class_bind_template_child (widget_class, CEPageIP4, auto_routes_switch);
-        gtk_widget_class_bind_template_child (widget_class, CEPageIP4, automatic_radio);
         gtk_widget_class_bind_template_child (widget_class, CEPageIP4, content_box);
-        gtk_widget_class_bind_template_child (widget_class, CEPageIP4, disabled_radio);
+        gtk_widget_class_bind_template_child (widget_class, CEPageIP4, dns_box);
         gtk_widget_class_bind_template_child (widget_class, CEPageIP4, dns_entry);
-        gtk_widget_class_bind_template_child (widget_class, CEPageIP4, local_radio);
         gtk_widget_class_bind_template_child (widget_class, CEPageIP4, main_box);
-        gtk_widget_class_bind_template_child (widget_class, CEPageIP4, manual_radio);
         gtk_widget_class_bind_template_child (widget_class, CEPageIP4, never_default_check);
         gtk_widget_class_bind_template_child (widget_class, CEPageIP4, address_address_label);
         gtk_widget_class_bind_template_child (widget_class, CEPageIP4, address_netmask_label);
         gtk_widget_class_bind_template_child (widget_class, CEPageIP4, address_gateway_label);
         gtk_widget_class_bind_template_child (widget_class, CEPageIP4, routes_box);
+        gtk_widget_class_bind_template_child (widget_class, CEPageIP4, route_config_box);
         gtk_widget_class_bind_template_child (widget_class, CEPageIP4, routes_address_label);
         gtk_widget_class_bind_template_child (widget_class, CEPageIP4, routes_netmask_label);
         gtk_widget_class_bind_template_child (widget_class, CEPageIP4, routes_gateway_label);
         gtk_widget_class_bind_template_child (widget_class, CEPageIP4, routes_metric_label);
+        gtk_widget_class_bind_template_child (widget_class, CEPageIP4, routes_address_sizegroup);
+        gtk_widget_class_bind_template_child (widget_class, CEPageIP4, routes_netmask_sizegroup);
+        gtk_widget_class_bind_template_child (widget_class, CEPageIP4, routes_gateway_sizegroup);
         gtk_widget_class_bind_template_child (widget_class, CEPageIP4, routes_metric_sizegroup);
         gtk_widget_class_bind_template_child (widget_class, CEPageIP4, routes_sizegroup);
-        gtk_widget_class_bind_template_child (widget_class, CEPageIP4, shared_radio);
 }
 
 static void
@@ -832,7 +871,7 @@ ce_page_ip4_new (NMConnection     *connection,
 {
         CEPageIP4 *self;
 
-        self = CE_PAGE_IP4 (g_object_new (ce_page_ip4_get_type (), NULL));
+        self = g_object_new (CE_TYPE_PAGE_IP4, NULL);
 
         self->setting = nm_connection_get_setting_ip4_config (connection);
         if (!self->setting) {

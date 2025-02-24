@@ -28,29 +28,29 @@
 #include "cc-night-light-page.h"
 
 #include "shell/cc-object-storage.h"
+#include "cc-hostname.h"
 #include "cc-display-config-manager-dbus.h"
 
 struct _CcNightLightPage {
   AdwBin               parent;
 
+  AdwViewStack        *main_stack;
   GtkWidget           *night_light_settings;
   GtkWidget           *box_manual;
   GtkButton           *button_from_am;
   GtkButton           *button_from_pm;
   GtkButton           *button_to_am;
   GtkButton           *button_to_pm;
-  GtkWidget           *infobar_unsupported;
+  AdwStatusPage       *night_light_unsupported_page;
   GtkWidget           *infobar_disabled;
-  GtkListBox          *listbox;
-  GtkWidget           *scale_color_temperature;
-  GtkWidget           *night_light_toggle_switch;
-  GtkComboBox         *schedule_type_combo;
+  AdwSwitchRow        *night_light_toggle_row;
+  AdwComboRow         *schedule_type_row;
   GtkWidget           *from_spinbuttons_box;
-  GtkWidget           *spinbutton_from_hours;
-  GtkWidget           *spinbutton_from_minutes;
+  GtkSpinButton       *spinbutton_from_hours;
+  GtkSpinButton       *spinbutton_from_minutes;
   GtkWidget           *to_spinbuttons_box;
-  GtkWidget           *spinbutton_to_hours;
-  GtkWidget           *spinbutton_to_minutes;
+  GtkSpinButton       *spinbutton_to_hours;
+  GtkSpinButton       *spinbutton_to_minutes;
   GtkStack            *stack_from;
   GtkStack            *stack_to;
 
@@ -61,6 +61,7 @@ struct _CcNightLightPage {
   GtkAdjustment       *adjustment_color_temperature;
 
   GSettings           *settings_display;
+  GSettings           *settings_location;
   GSettings           *settings_clock;
   GDBusProxy          *proxy_color;
   GDBusProxy          *proxy_color_props;
@@ -76,6 +77,7 @@ G_DEFINE_TYPE (CcNightLightPage, cc_night_light_page, ADW_TYPE_BIN);
 
 #define CLOCK_SCHEMA     "org.gnome.desktop.interface"
 #define DISPLAY_SCHEMA   "org.gnome.settings-daemon.plugins.color"
+#define LOCATION_SCHEMA  "org.gnome.system.location"
 #define CLOCK_FORMAT_KEY "clock-format"
 #define NIGHT_LIGHT_PREVIEW_TIMEOUT_SECONDS 5
 
@@ -132,7 +134,7 @@ dialog_update_state (CcNightLightPage *self)
     {
       gboolean automatic;
       gboolean disabled_until_tomorrow = FALSE;
-      gboolean enabled;
+      gboolean enabled, location_enabled;
       gdouble value = 0.f;
 
       /* only show the infobar if we are disabled */
@@ -150,9 +152,14 @@ dialog_update_state (CcNightLightPage *self)
       enabled = g_settings_get_boolean (self->settings_display, "night-light-enabled");
       automatic = g_settings_get_boolean (self->settings_display, "night-light-schedule-automatic");
 
+      /* only allow automatic if location is enabled */
+      location_enabled = g_settings_get_boolean (self->settings_location, "enabled");
+      automatic = automatic && location_enabled;
+
       gtk_widget_set_sensitive (self->box_manual, enabled && !automatic);
 
-      gtk_combo_box_set_active_id (self->schedule_type_combo, automatic ? "automatic" : "manual");
+      gtk_widget_set_sensitive (GTK_WIDGET (self->schedule_type_row), enabled);
+      adw_combo_row_set_selected (self->schedule_type_row, automatic ? 0 : 1);
 
       /* set from */
       if (automatic && self->proxy_color != NULL)
@@ -212,47 +219,30 @@ dialog_update_state (CcNightLightPage *self)
       value = (gdouble) g_settings_get_uint (self->settings_display, "night-light-temperature");
       gtk_adjustment_set_value (self->adjustment_color_temperature, value);
       self->ignore_value_changed = FALSE;
+
+      adw_view_stack_set_visible_child_name (self->main_stack, "night-light-page");
     }
   else
     {
-      gtk_widget_set_visible (self->infobar_unsupported, TRUE);
-      gtk_widget_set_visible (self->infobar_disabled, FALSE);
-      gtk_widget_set_sensitive (self->night_light_settings, FALSE);
+      adw_status_page_set_description (self->night_light_unsupported_page,
+                                       cc_hostname_is_vm_chassis (cc_hostname_get_default ()) ?
+                                       _("Night Light cannot be used from a virtual machine") :
+                                       _("This could be the result of the graphics driver being used, or the desktop being used remotely."));
+      adw_view_stack_set_visible_child_name (self->main_stack, "night-light-unsupported-page");
     }
 }
 
 static void
-build_schedule_combo_row (CcNightLightPage *self)
+on_schedule_type_row_selected_changed_cb (CcNightLightPage *self)
 {
-  gboolean automatic;
-  gboolean enabled;
-
-  self->ignore_value_changed = TRUE;
-
-
-  enabled = g_settings_get_boolean (self->settings_display, "night-light-enabled");
-  automatic = g_settings_get_boolean (self->settings_display, "night-light-schedule-automatic");
-
-  gtk_widget_set_sensitive (self->box_manual, enabled && !automatic);
-
-  gtk_combo_box_set_active_id (self->schedule_type_combo, automatic ? "automatic" : "manual");
-
-  self->ignore_value_changed = FALSE;
-}
-
-static void
-on_schedule_type_combo_active_changed_cb (GtkComboBox      *combo_box,
-                                          GParamSpec       *pspec,
-                                          CcNightLightPage *self)
-{
-  const gchar *active_id;
+  guint selected;
   gboolean automatic;
 
   if (self->ignore_value_changed)
     return;
 
-  active_id = gtk_combo_box_get_active_id (combo_box);
-  automatic = g_str_equal (active_id, "automatic");
+  selected = adw_combo_row_get_selected (self->schedule_type_row);
+  automatic = selected == 0;
 
   g_settings_set_boolean (self->settings_display, "night-light-schedule-automatic", automatic);
 }
@@ -292,8 +282,7 @@ dialog_undisable_call_cb (GObject      *source_object,
 }
 
 static void
-dialog_undisable_clicked_cb (GtkButton        *button,
-                             CcNightLightPage *self)
+dialog_undisable_clicked_cb (CcNightLightPage *self)
 {
   g_dbus_proxy_call (self->proxy_color_props,
                      "Set",
@@ -326,8 +315,7 @@ dialog_adjustments_get_frac_hours (CcNightLightPage *self,
 }
 
 static void
-dialog_time_from_value_changed_cb (GtkAdjustment    *adjustment,
-                                   CcNightLightPage *self)
+dialog_time_from_value_changed_cb (CcNightLightPage *self)
 {
   gdouble value;
 
@@ -348,8 +336,7 @@ dialog_time_from_value_changed_cb (GtkAdjustment    *adjustment,
 }
 
 static void
-dialog_time_to_value_changed_cb (GtkAdjustment    *adjustment,
-                                 CcNightLightPage *self)
+dialog_time_to_value_changed_cb (CcNightLightPage *self)
 {
   gdouble value;
 
@@ -369,15 +356,14 @@ dialog_time_to_value_changed_cb (GtkAdjustment    *adjustment,
 }
 
 static void
-dialog_color_temperature_value_changed_cb (GtkAdjustment    *adjustment,
-                                           CcNightLightPage *self)
+dialog_color_temperature_value_changed_cb (CcNightLightPage *self)
 {
   gdouble value;
 
   if (self->ignore_value_changed)
     return;
 
-  value = gtk_adjustment_get_value (adjustment);
+  value = gtk_adjustment_get_value (self->adjustment_color_temperature);
 
   g_debug ("new value = %.0f", value);
 
@@ -445,21 +431,32 @@ dialog_got_proxy_props_cb (GObject      *source_object,
   self->proxy_color_props = proxy;
 }
 
-static gboolean
-dialog_format_minutes_combobox (GtkSpinButton    *spin,
-                                CcNightLightPage *self)
+static void
+dialog_format_minutes_combobox (GtkSpinButton *spin)
 {
   GtkAdjustment *adjustment;
   g_autofree gchar *text = NULL;
   adjustment = gtk_spin_button_get_adjustment (spin);
   text = g_strdup_printf ("%02.0f", gtk_adjustment_get_value (adjustment));
   gtk_editable_set_text (GTK_EDITABLE (spin), text);
+}
+
+static gboolean
+dialog_format_from_minutes_combobox (CcNightLightPage *self)
+{
+  dialog_format_minutes_combobox (self->spinbutton_from_minutes);
   return TRUE;
 }
 
 static gboolean
-dialog_format_hours_combobox (GtkSpinButton      *spin,
-                              CcNightLightPage *self)
+dialog_format_to_minutes_combobox (CcNightLightPage *self)
+{
+  dialog_format_minutes_combobox (self->spinbutton_to_minutes);
+  return TRUE;
+}
+
+static void
+dialog_format_hours_combobox (CcNightLightPage *self, GtkSpinButton *spin)
 {
   GtkAdjustment *adjustment;
   g_autofree gchar *text = NULL;
@@ -469,6 +466,19 @@ dialog_format_hours_combobox (GtkSpinButton      *spin,
   else
     text = g_strdup_printf ("%02.0f", gtk_adjustment_get_value (adjustment));
   gtk_editable_set_text (GTK_EDITABLE (spin), text);
+}
+
+static gboolean
+dialog_format_from_hours_combobox (CcNightLightPage *self)
+{
+  dialog_format_hours_combobox (self, self->spinbutton_from_hours);
+  return TRUE;
+}
+
+static gboolean
+dialog_format_to_hours_combobox (CcNightLightPage *self)
+{
+  dialog_format_hours_combobox (self, self->spinbutton_to_hours);
   return TRUE;
 }
 
@@ -524,8 +534,8 @@ dialog_clock_settings_changed_cb (CcNightLightPage *self)
   gtk_adjustment_set_upper (self->adjustment_to_hours, 23);
 
   /* update spinbuttons */
-  gtk_spin_button_update (GTK_SPIN_BUTTON (self->spinbutton_from_hours));
-  gtk_spin_button_update (GTK_SPIN_BUTTON (self->spinbutton_to_hours));
+  gtk_spin_button_update (self->spinbutton_from_hours);
+  gtk_spin_button_update (self->spinbutton_to_hours);
 
   /* update UI */
   dialog_update_state (self);
@@ -533,8 +543,7 @@ dialog_clock_settings_changed_cb (CcNightLightPage *self)
 }
 
 static void
-dialog_am_pm_from_button_clicked_cb (GtkButton        *button,
-                                     CcNightLightPage *self)
+dialog_am_pm_from_button_clicked_cb (CcNightLightPage *self)
 {
   gdouble value;
   value = g_settings_get_double (self->settings_display, "night-light-schedule-from");
@@ -549,8 +558,7 @@ dialog_am_pm_from_button_clicked_cb (GtkButton        *button,
 }
 
 static void
-dialog_am_pm_to_button_clicked_cb (GtkButton        *button,
-                                   CcNightLightPage *self)
+dialog_am_pm_to_button_clicked_cb (CcNightLightPage *self)
 {
   gdouble value;
   value = g_settings_get_double (self->settings_display, "night-light-schedule-to");
@@ -565,8 +573,7 @@ dialog_am_pm_to_button_clicked_cb (GtkButton        *button,
 }
 
 static void
-config_manager_changed_cb (CcDisplayConfigManager *config_manager,
-                           CcNightLightPage       *self)
+config_manager_changed_cb (CcNightLightPage *self)
 {
   dialog_update_state (self);
 }
@@ -580,12 +587,13 @@ cc_night_light_page_finalize (GObject *object)
   g_cancellable_cancel (self->cancellable);
 
   g_clear_object (&self->cancellable);
+  g_clear_object (&self->config_manager);
   g_clear_object (&self->proxy_color);
   g_clear_object (&self->proxy_color_props);
   g_clear_object (&self->settings_display);
+  g_clear_object (&self->settings_location);
   g_clear_object (&self->settings_clock);
-  if (self->timer_id > 0)
-    g_source_remove (self->timer_id);
+  g_clear_handle_id (&self->timer_id, g_source_remove);
 
   G_OBJECT_CLASS (cc_night_light_page_parent_class)->finalize (object);
 }
@@ -600,6 +608,7 @@ cc_night_light_page_class_init (CcNightLightPageClass *klass)
 
   gtk_widget_class_set_template_from_resource (widget_class, "/org/gnome/control-center/display/cc-night-light-page.ui");
 
+  gtk_widget_class_bind_template_child (widget_class, CcNightLightPage, main_stack);
   gtk_widget_class_bind_template_child (widget_class, CcNightLightPage, adjustment_from_hours);
   gtk_widget_class_bind_template_child (widget_class, CcNightLightPage, adjustment_from_minutes);
   gtk_widget_class_bind_template_child (widget_class, CcNightLightPage, adjustment_to_hours);
@@ -611,12 +620,10 @@ cc_night_light_page_class_init (CcNightLightPageClass *klass)
   gtk_widget_class_bind_template_child (widget_class, CcNightLightPage, button_from_pm);
   gtk_widget_class_bind_template_child (widget_class, CcNightLightPage, button_to_am);
   gtk_widget_class_bind_template_child (widget_class, CcNightLightPage, button_to_pm);
-  gtk_widget_class_bind_template_child (widget_class, CcNightLightPage, infobar_unsupported);
+  gtk_widget_class_bind_template_child (widget_class, CcNightLightPage, night_light_unsupported_page);
   gtk_widget_class_bind_template_child (widget_class, CcNightLightPage, infobar_disabled);
-  gtk_widget_class_bind_template_child (widget_class, CcNightLightPage, listbox);
-  gtk_widget_class_bind_template_child (widget_class, CcNightLightPage, night_light_toggle_switch);
-  gtk_widget_class_bind_template_child (widget_class, CcNightLightPage, schedule_type_combo);
-  gtk_widget_class_bind_template_child (widget_class, CcNightLightPage, scale_color_temperature);
+  gtk_widget_class_bind_template_child (widget_class, CcNightLightPage, night_light_toggle_row);
+  gtk_widget_class_bind_template_child (widget_class, CcNightLightPage, schedule_type_row);
   gtk_widget_class_bind_template_child (widget_class, CcNightLightPage, from_spinbuttons_box);
   gtk_widget_class_bind_template_child (widget_class, CcNightLightPage, spinbutton_from_hours);
   gtk_widget_class_bind_template_child (widget_class, CcNightLightPage, spinbutton_from_minutes);
@@ -629,13 +636,15 @@ cc_night_light_page_class_init (CcNightLightPageClass *klass)
   gtk_widget_class_bind_template_callback (widget_class, dialog_am_pm_from_button_clicked_cb);
   gtk_widget_class_bind_template_callback (widget_class, dialog_am_pm_to_button_clicked_cb);
   gtk_widget_class_bind_template_callback (widget_class, dialog_enabled_notify_cb);
-  gtk_widget_class_bind_template_callback (widget_class, dialog_format_hours_combobox);
-  gtk_widget_class_bind_template_callback (widget_class, dialog_format_minutes_combobox);
+  gtk_widget_class_bind_template_callback (widget_class, dialog_format_from_hours_combobox);
+  gtk_widget_class_bind_template_callback (widget_class, dialog_format_to_hours_combobox);
+  gtk_widget_class_bind_template_callback (widget_class, dialog_format_from_minutes_combobox);
+  gtk_widget_class_bind_template_callback (widget_class, dialog_format_to_minutes_combobox);   
   gtk_widget_class_bind_template_callback (widget_class, dialog_time_from_value_changed_cb);
   gtk_widget_class_bind_template_callback (widget_class, dialog_time_to_value_changed_cb);
   gtk_widget_class_bind_template_callback (widget_class, dialog_color_temperature_value_changed_cb);
   gtk_widget_class_bind_template_callback (widget_class, dialog_undisable_clicked_cb);
-  gtk_widget_class_bind_template_callback (widget_class, on_schedule_type_combo_active_changed_cb);
+  gtk_widget_class_bind_template_callback (widget_class, on_schedule_type_row_selected_changed_cb);
 
 }
 
@@ -646,35 +655,23 @@ cc_night_light_page_init (CcNightLightPage *self)
 
   gtk_widget_init_template (GTK_WIDGET (self));
 
-  gtk_scale_add_mark (GTK_SCALE (self->scale_color_temperature),
-                      1700, GTK_POS_BOTTOM,
-                      NULL);
-
-  gtk_scale_add_mark (GTK_SCALE (self->scale_color_temperature),
-                      2700, GTK_POS_BOTTOM,
-                      NULL);
-
-  gtk_scale_add_mark (GTK_SCALE (self->scale_color_temperature),
-                      3700, GTK_POS_BOTTOM,
-                      NULL);
-
-  gtk_scale_add_mark (GTK_SCALE (self->scale_color_temperature),
-                      4700, GTK_POS_BOTTOM,
-                      NULL);
-
   self->cancellable = g_cancellable_new ();
   self->settings_display = g_settings_new (DISPLAY_SCHEMA);
 
   g_signal_connect_object (self->settings_display, "changed", G_CALLBACK (dialog_settings_changed_cb), self, G_CONNECT_SWAPPED);
 
-  build_schedule_combo_row (self);
+  self->settings_location = g_settings_new (LOCATION_SCHEMA);
+  g_settings_bind (self->settings_location, "enabled",
+                   self->schedule_type_row, "visible",
+                   G_SETTINGS_BIND_DEFAULT);
+  g_signal_connect_object (self->settings_location, "changed::enabled", G_CALLBACK (dialog_update_state), self, G_CONNECT_SWAPPED);
 
   g_settings_bind (self->settings_display, "night-light-enabled",
-                   self->night_light_toggle_switch, "active",
+                   self->night_light_toggle_row, "active",
                    G_SETTINGS_BIND_DEFAULT);
 
   g_settings_bind_writable (self->settings_display, "night-light-enabled",
-                            self->night_light_toggle_switch, "sensitive",
+                            self->night_light_toggle_row, "sensitive",
                             FALSE);
 
   g_settings_bind_writable (self->settings_display, "night-light-schedule-from",
@@ -731,8 +728,9 @@ cc_night_light_page_init (CcNightLightPage *self)
     }
 
   self->config_manager = cc_display_config_manager_dbus_new ();
-  g_signal_connect (self->config_manager, "changed",
-                    G_CALLBACK (config_manager_changed_cb), self);
+  g_signal_connect_object (self->config_manager, "changed",
+                           G_CALLBACK (config_manager_changed_cb), self,
+                           G_CONNECT_SWAPPED);
 
   dialog_update_state (self);
 }

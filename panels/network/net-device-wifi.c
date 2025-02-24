@@ -30,10 +30,12 @@
 #include <polkit/polkit.h>
 
 #include "cc-wifi-hotspot-dialog.h"
+#include "cc-hostname.h"
 #include "hostname-helper.h"
 #include "network-dialogs.h"
 #include "panel-common.h"
 #include "cc-list-row.h"
+#include "cc-qr-code-dialog.h"
 
 #include "connection-editor/net-connection-editor.h"
 #include "net-device-wifi.h"
@@ -46,26 +48,34 @@
 static void nm_device_wifi_refresh_ui (NetDeviceWifi *self);
 static void show_wifi_list (NetDeviceWifi *self);
 static void show_hotspot_ui (NetDeviceWifi *self);
+static void nm_client_on_permission_change (NetDeviceWifi *self);
 
 
 struct _NetDeviceWifi
 {
         AdwBin                   parent;
 
-        GtkBox                  *center_box;
-        GtkListBoxRow           *connect_hidden_row;
-        GtkSwitch               *device_off_switch;
+        AdwWindowTitle          *wifi_headerbar_title;
+        AdwPreferencesGroup     *details_box;
         GtkBox                  *header_box;
         GtkPopover              *header_button_popover;
         GtkBox                  *hotspot_box;
-        CcListRow               *hotspot_name_row;
-        CcListRow               *hotspot_security_row;
-        CcListRow               *hotspot_password_row;
+        AdwActionRow            *hotspot_name_row;
+        AdwActionRow            *hotspot_security_row;
+        AdwActionRow            *hotspot_password_row;
         GtkBox                  *listbox_box;
         GtkStack                *stack;
-        GtkListBoxRow           *start_hotspot_row;
-        GtkLabel                *status_label;
-        GtkLabel                *title_label;
+        AdwPreferencesGroup     *saved_networks_box;
+        CcWifiConnectionList    *saved_networks_list;
+        AdwDialog               *saved_networks_dialog;
+        AdwToastOverlay         *saved_networks_toast_overlay;
+        AdwToast                *saved_networks_undo_toast;
+        GPtrArray               *saved_networks_forgotten_rows;
+
+        AdwSwitchRow            *device_enable_row;
+        CcListRow               *saved_network_row;
+        CcListRow               *connect_hidden_row;
+        CcListRow               *hotspot_row;
 
         CcPanel                 *panel;
         NMClient                *client;
@@ -96,14 +106,8 @@ static void
 disable_scan_timeout (NetDeviceWifi *self)
 {
         g_debug ("Disabling periodic Wi-Fi scan");
-        if (self->monitor_scanning_id > 0) {
-                g_source_remove (self->monitor_scanning_id);
-                self->monitor_scanning_id = 0;
-        }
-        if (self->scan_id > 0) {
-                g_source_remove (self->scan_id);
-                self->scan_id = 0;
-        }
+        g_clear_handle_id (&self->monitor_scanning_id, g_source_remove);
+        g_clear_handle_id (&self->scan_id, g_source_remove);
 }
 
 static void
@@ -114,9 +118,13 @@ wireless_enabled_toggled (NetDeviceWifi *self)
         enabled = nm_client_wireless_get_enabled (self->client);
 
         self->updating_device = TRUE;
-        gtk_switch_set_active (self->device_off_switch, enabled);
-        if (!enabled)
+        g_object_set (self->device_enable_row, "active", enabled, NULL);
+        if (!enabled) {
                 disable_scan_timeout (self);
+                gtk_widget_set_sensitive (GTK_WIDGET (self->hotspot_row), FALSE);
+        } else {
+                nm_client_on_permission_change(self);
+        }
         gtk_widget_set_sensitive (GTK_WIDGET (self->connect_hidden_row), enabled);
         self->updating_device = FALSE;
 }
@@ -219,8 +227,7 @@ device_get_hotspot_security_details (NetDeviceWifi *self,
         tmp_security = C_("Wifi security", "None");
 
         /* Key management values:
-         * "none" = WEP
-         * "wpa-none" = WPAv1 Ad-Hoc mode (not supported in NM >= 0.9.4)
+         * "none" = WEP or no password protection
          * "wpa-psk" = WPAv2 Ad-Hoc mode (eg IBSS RSN) and AP-mode WPA v1 and v2
          */
         key_mgmt = nm_setting_wireless_security_get_key_mgmt (sws);
@@ -228,8 +235,7 @@ device_get_hotspot_security_details (NetDeviceWifi *self,
                 tmp_secret = nm_setting_wireless_security_get_wep_key (sws, 0);
                 tmp_security = _("WEP");
         }
-        else if (strcmp (key_mgmt, "wpa-none") == 0 ||
-                 strcmp (key_mgmt, "wpa-psk") == 0) {
+        else if (strcmp (key_mgmt, "wpa-psk") == 0) {
                 tmp_secret = nm_setting_wireless_security_get_psk (sws);
                 tmp_security = _("WPA");
         } else {
@@ -274,13 +280,13 @@ nm_device_wifi_refresh_hotspot (NetDeviceWifi *self)
         g_debug ("Refreshing hotspot labels to name: '%s', security key: '%s', security: '%s'",
                  hotspot_ssid, hotspot_secret, hotspot_security);
 
-        cc_list_row_set_secondary_label (self->hotspot_name_row, hotspot_ssid);
+        adw_action_row_set_subtitle (self->hotspot_name_row, hotspot_ssid);
         gtk_widget_set_visible (GTK_WIDGET (self->hotspot_name_row), hotspot_ssid != NULL);
 
-        cc_list_row_set_secondary_label (self->hotspot_password_row, hotspot_secret);
+        adw_action_row_set_subtitle (self->hotspot_password_row, hotspot_secret);
         gtk_widget_set_visible (GTK_WIDGET (self->hotspot_password_row), hotspot_secret != NULL);
 
-        cc_list_row_set_secondary_label (self->hotspot_security_row, hotspot_security);
+        adw_action_row_set_subtitle (self->hotspot_security_row, hotspot_security);
         gtk_widget_set_visible (GTK_WIDGET (self->hotspot_security_row), hotspot_security != NULL);
 }
 
@@ -362,10 +368,11 @@ nm_device_wifi_refresh_ui (NetDeviceWifi *self)
         wireless_enabled_toggled (self);
 
         status = panel_device_status_to_localized_string (self->device, NULL);
-        gtk_label_set_label (self->status_label, status);
-
+        adw_window_title_set_subtitle (self->wifi_headerbar_title, status);
         /* update list of APs */
         show_wifi_list (self);
+
+        gtk_widget_set_visible (GTK_WIDGET (self->saved_network_row), !cc_wifi_connection_list_is_empty (self->saved_networks_list));
 }
 
 static void
@@ -376,16 +383,21 @@ device_off_switch_changed_cb (NetDeviceWifi *self)
         if (self->updating_device)
                 return;
 
-        active = gtk_switch_get_active (self->device_off_switch);
-        nm_client_dbus_set_property (self->client,
-                                     NM_DBUS_PATH,
-                                     NM_DBUS_INTERFACE,
-                                     "WirelessEnabled",
-                                     g_variant_new_boolean (active),
-                                     -1,
-                                     NULL, NULL, NULL);
-        if (!active)
+        active = adw_switch_row_get_active (self->device_enable_row);
+        if (active) {
+                nm_client_dbus_set_property (self->client,
+                                             NM_DBUS_PATH,
+                                             NM_DBUS_INTERFACE,
+                                             "WirelessEnabled",
+                                             g_variant_new_boolean (active),
+                                             -1,
+                                             NULL, NULL, NULL);
+
+        } else {
+                nm_device_disconnect_async (self->device, self->cancellable, NULL, NULL);
                 disable_scan_timeout (self);
+        }
+
         gtk_widget_set_sensitive (GTK_WIDGET (self->connect_hidden_row), active);
 }
 
@@ -394,7 +406,6 @@ connect_hidden (NetDeviceWifi *self)
 {
         GtkNative *native = gtk_widget_get_native (GTK_WIDGET (self));
         cc_network_panel_connect_to_hidden_network (GTK_WIDGET (native), self->client);
-        gtk_popover_popdown (self->header_button_popover);
 }
 
 static void
@@ -517,42 +528,6 @@ wireless_try_to_connect (NetDeviceWifi *self,
 
                 g_object_set (self->panel, "parameters", parameters, NULL);
         }
-}
-
-static gchar *
-get_hostname (void)
-{
-        g_autoptr(GDBusConnection) bus = NULL;
-        g_autoptr(GVariant) res = NULL;
-        g_autoptr(GVariant) inner = NULL;
-        g_autoptr(GError) error = NULL;
-
-        bus = g_bus_get_sync (G_BUS_TYPE_SYSTEM, NULL, &error);
-        if (bus == NULL) {
-                g_warning ("Failed to get system bus connection: %s", error->message);
-                return NULL;
-        }
-        res = g_dbus_connection_call_sync (bus,
-                                           "org.freedesktop.hostname1",
-                                           "/org/freedesktop/hostname1",
-                                           "org.freedesktop.DBus.Properties",
-                                           "Get",
-                                           g_variant_new ("(ss)",
-                                                          "org.freedesktop.hostname1",
-                                                          "PrettyHostname"),
-                                           (GVariantType*)"(v)",
-                                           G_DBUS_CALL_FLAGS_NONE,
-                                           -1,
-                                           NULL,
-                                           &error);
-
-        if (res == NULL) {
-                g_warning ("Getting pretty hostname failed: %s", error->message);
-                return NULL;
-        }
-
-        g_variant_get (res, "(v)", &inner);
-        return g_variant_dup_string (inner, NULL);
 }
 
 static gboolean
@@ -682,7 +657,7 @@ overwrite_ssid_cb (GObject      *source_object,
 }
 
 static void
-on_wifi_hotspot_dialog_respnse_cb (GtkDialog     *dialog,
+on_wifi_hotspot_dialog_response_cb (GtkDialog     *dialog,
                                    gint           response,
                                    NetDeviceWifi *self)
 {
@@ -706,7 +681,7 @@ on_wifi_hotspot_dialog_respnse_cb (GtkDialog     *dialog,
                                                                      self);
         }
 
-        gtk_widget_hide (GTK_WIDGET (self->hotspot_dialog));
+        gtk_widget_set_visible (GTK_WIDGET (self->hotspot_dialog), FALSE);
 }
 
 static void
@@ -719,19 +694,20 @@ start_hotspot (NetDeviceWifi *self)
 
         native = gtk_widget_get_native (GTK_WIDGET (self));
 
-        if (!self->hotspot_dialog)
+        if (!self->hotspot_dialog) {
                 self->hotspot_dialog = cc_wifi_hotspot_dialog_new (GTK_WINDOW (native));
+                g_object_ref_sink (self->hotspot_dialog);
+        }
         cc_wifi_hotspot_dialog_set_device (self->hotspot_dialog, NM_DEVICE_WIFI (self->device));
-        hostname = get_hostname ();
+        hostname = cc_hostname_get_display_hostname (cc_hostname_get_default ());
         ssid =  pretty_hostname_to_ssid (hostname);
         cc_wifi_hotspot_dialog_set_hostname (self->hotspot_dialog, ssid);
                 c = net_device_wifi_get_hotspot_connection (self);
         if (c)
                 cc_wifi_hotspot_dialog_set_connection (self->hotspot_dialog, c);
 
-        g_signal_connect_after (self->hotspot_dialog, "response", G_CALLBACK (on_wifi_hotspot_dialog_respnse_cb), self);
+        g_signal_connect_after (self->hotspot_dialog, "response", G_CALLBACK (on_wifi_hotspot_dialog_response_cb), self);
         gtk_window_present (GTK_WINDOW (self->hotspot_dialog));
-        gtk_popover_popdown (self->header_button_popover);
 }
 
 static void
@@ -770,6 +746,20 @@ show_wifi_list (NetDeviceWifi *self)
 }
 
 static void
+net_device_wifi_dispose (GObject *object)
+{
+        NetDeviceWifi *self = NET_DEVICE_WIFI (object);
+
+        if (self->hotspot_dialog) {
+                gtk_window_destroy (GTK_WINDOW (self->hotspot_dialog));
+                g_object_unref (self->hotspot_dialog);
+                self->hotspot_dialog = NULL;
+        }
+
+        G_OBJECT_CLASS (net_device_wifi_parent_class)->dispose (object);
+}
+
+static void
 net_device_wifi_finalize (GObject *object)
 {
         NetDeviceWifi *self = NET_DEVICE_WIFI (object);
@@ -780,6 +770,7 @@ net_device_wifi_finalize (GObject *object)
 
         g_clear_object (&self->client);
         g_clear_object (&self->device);
+        g_clear_object (&self->saved_networks_list);
         g_clear_pointer (&self->selected_ssid_title, g_free);
         g_clear_pointer (&self->selected_connection_id, g_free);
         g_clear_pointer (&self->selected_ap_id, g_free);
@@ -810,88 +801,109 @@ really_forgotten (GObject              *source_object,
                   GAsyncResult         *res,
                   gpointer              user_data)
 {
-        g_autoptr(CcWifiConnectionList) list = user_data;
+        g_autoptr(NetDeviceWifi) self = NET_DEVICE_WIFI (user_data);
         g_autoptr(GError) error = NULL;
 
-        cc_wifi_connection_list_thaw (list);
+        cc_wifi_connection_list_thaw (self->saved_networks_list);
 
         if (!nm_remote_connection_delete_finish (NM_REMOTE_CONNECTION (source_object), res, &error))
                 g_warning ("failed to delete connection %s: %s",
                            nm_object_get_path (NM_OBJECT (source_object)),
                            error->message);
+
+        if (cc_wifi_connection_list_is_empty (self->saved_networks_list)) {
+            adw_dialog_close (self->saved_networks_dialog);
+            gtk_widget_set_visible (GTK_WIDGET (self->saved_network_row), FALSE);
+        }
 }
 
 static void
-really_forget (GtkDialog *dialog, gint response, gpointer data)
+really_forget (gpointer data)
 {
-        GtkWidget *forget = data;
-        CcWifiConnectionRow *row;
-        GList *rows;
-        GList *r;
+        CcWifiConnectionRow *row = CC_WIFI_CONNECTION_ROW (data);
         NMRemoteConnection *connection;
         NetDeviceWifi *self;
 
-        gtk_window_destroy (GTK_WINDOW (dialog));
+        self = NET_DEVICE_WIFI (g_object_get_data (G_OBJECT (row), "net"));
 
-        if (response != GTK_RESPONSE_OK)
-                return;
+        connection = NM_REMOTE_CONNECTION (cc_wifi_connection_row_get_connection (row));
 
-        self = NET_DEVICE_WIFI (g_object_get_data (G_OBJECT (forget), "net"));
-        rows = g_object_steal_data (G_OBJECT (forget), "rows");
-        for (r = rows; r; r = r->next) {
-                row = r->data;
-                connection = NM_REMOTE_CONNECTION (cc_wifi_connection_row_get_connection (row));
-                nm_remote_connection_delete_async (connection, self->cancellable, really_forgotten, g_object_ref (data));
-                gtk_widget_hide (GTK_WIDGET (row));
-        }
-        g_list_free (rows);
+        nm_remote_connection_delete_async (connection, self->cancellable, really_forgotten, g_object_ref (self));
 }
 
 static void
-forget_selected (GtkButton *forget, CcWifiConnectionList *list)
+undo_forget (gpointer data)
 {
-        GtkNative *native;
-        GtkWidget *dialog;
+        CcWifiConnectionRow *row = CC_WIFI_CONNECTION_ROW (data);
+        NetDeviceWifi *self;
 
-        native = gtk_widget_get_native (GTK_WIDGET (forget));
-        dialog = gtk_message_dialog_new (GTK_WINDOW (native),
-                                         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
-                                         GTK_MESSAGE_OTHER,
-                                         GTK_BUTTONS_NONE,
-                                         NULL);
-        gtk_message_dialog_set_markup (GTK_MESSAGE_DIALOG (dialog),
-                                       _("Network details for the selected networks, including passwords and any custom configuration will be lost."));
+        self = NET_DEVICE_WIFI (g_object_get_data (G_OBJECT (row), "net"));
 
-        gtk_dialog_add_buttons (GTK_DIALOG (dialog),
-                                _("_Cancel"), GTK_RESPONSE_CANCEL,
-                                _("_Forget"), GTK_RESPONSE_OK,
-                                NULL);
-        g_signal_connect (dialog, "response",
-                          G_CALLBACK (really_forget), list);
-        gtk_window_present (GTK_WINDOW (dialog));
+        gtk_widget_set_visible (GTK_WIDGET (row), TRUE);
+
+        cc_wifi_connection_list_thaw (self->saved_networks_list);
 }
 
 static void
-check_toggled (CcWifiConnectionRow *row, GParamSpec *pspec, CcWifiConnectionList *list)
+on_saved_networks_forget_dismissed (NetDeviceWifi *self)
 {
-        GtkWidget *forget;
-        gboolean active;
-        GList *rows;
+        self->saved_networks_undo_toast = NULL;
 
-        active = cc_wifi_connection_row_get_checked (row);
-        rows = g_object_steal_data (G_OBJECT (list), "rows");
+        /* Since the free function is set to either undo or really forget,
+           this always does the right thing */
+        g_clear_pointer (&self->saved_networks_forgotten_rows, g_ptr_array_unref);
+}
 
-        if (active) {
-                cc_wifi_connection_list_freeze (list);
-                rows = g_list_prepend (rows, row);
+static void
+on_saved_networks_forget_undo (NetDeviceWifi *self)
+{
+        g_ptr_array_set_free_func (self->saved_networks_forgotten_rows, undo_forget);
+}
+
+static void
+forget_selected (NetDeviceWifi *self, CcWifiConnectionRow *row, CcWifiConnectionList *list)
+{
+        g_autofree gchar *message = NULL;
+
+        cc_wifi_connection_list_freeze (list);
+
+        gtk_widget_set_visible (GTK_WIDGET (row), FALSE);
+        g_object_set_data (G_OBJECT (row), "net", self);
+
+        /* Add row to the array of rows to be handled by the undo toast */
+        if (!self->saved_networks_forgotten_rows)
+                self->saved_networks_forgotten_rows = g_ptr_array_new_with_free_func (really_forget);
+
+        g_ptr_array_add (self->saved_networks_forgotten_rows, row);
+
+        /* If undo toast does not exist, create it, otherwise update title and extend timeout */
+        if (!self->saved_networks_undo_toast) {
+                message = g_strdup (_("Network deleted"));
+                self->saved_networks_undo_toast = adw_toast_new (message);
+                adw_toast_set_button_label (self->saved_networks_undo_toast, _("_Undo"));
+
+                g_signal_connect_swapped (self->saved_networks_undo_toast,
+                                          "button-clicked",
+                                          G_CALLBACK (on_saved_networks_forget_undo),
+                                          self);
+
+                g_signal_connect_swapped (self->saved_networks_undo_toast,
+                                          "dismissed",
+                                          G_CALLBACK (on_saved_networks_forget_dismissed),
+                                          self);
         } else {
-                cc_wifi_connection_list_thaw (list);
-                rows = g_list_remove (rows, row);
+                /* Translators: %d is the number of network connections deleted. */
+                message = g_strdup_printf (ngettext ("%d network deleted",
+                                                     "%d networks deleted",
+                                                     self->saved_networks_forgotten_rows->len),
+                                           self->saved_networks_forgotten_rows->len);
+
+                adw_toast_set_title (self->saved_networks_undo_toast, message);
+
+                g_object_ref (self->saved_networks_undo_toast);
         }
 
-        g_object_set_data_full (G_OBJECT (list), "rows", rows, (GDestroyNotify)g_list_free);
-        forget = g_object_get_data (G_OBJECT (list), "forget");
-        gtk_widget_set_sensitive (forget, rows != NULL);
+        adw_toast_overlay_add_toast (self->saved_networks_toast_overlay, self->saved_networks_undo_toast);
 }
 
 static gint
@@ -990,136 +1002,30 @@ show_details_for_row (NetDeviceWifi *self, CcWifiConnectionRow *row, CcWifiConne
 }
 
 static void
-on_connection_list_row_added_cb (NetDeviceWifi        *self,
-                                 CcWifiConnectionRow  *row,
-                                 CcWifiConnectionList *list)
+show_qr_code_for_row (NetDeviceWifi *self, CcWifiConnectionRow *row, CcWifiConnectionList *list)
 {
-        g_signal_connect (row, "notify::checked",
-                          G_CALLBACK (check_toggled), list);
-}
-
-static void
-on_connection_list_row_removed_cb (NetDeviceWifi        *self,
-                                   CcWifiConnectionRow  *row,
-                                   CcWifiConnectionList *list)
-{
-        GList *rows = g_object_steal_data (G_OBJECT (list), "rows");
-        GList *item;
-        GtkWidget *forget;
-
-        item = g_list_find (rows, row);
-        if (item)
-          {
-            rows = g_list_remove (rows, row);
-            cc_wifi_connection_list_thaw (list);
-          }
-        g_object_set_data_full (G_OBJECT (list), "rows", rows, (GDestroyNotify)g_list_free);
-
-        forget = g_object_get_data (G_OBJECT (list), "forget");
-        gtk_widget_set_sensitive (forget, rows != NULL);
-}
-
-static void
-on_connection_list_row_activated_cb (NetDeviceWifi        *self,
-                                     CcWifiConnectionRow  *row,
-                                     CcWifiConnectionList *list)
-{
-  cc_wifi_connection_row_set_checked (row, !cc_wifi_connection_row_get_checked (row));
-}
-
-static void
-show_history (NetDeviceWifi *self)
-{
-        GtkNative *native;
+        NMConnection *connection;
         GtkWidget *dialog;
-        GtkWidget *page;
-        GtkWidget *list_group;
-        GtkWidget *forget_group;
-        GtkListBox *listbox;
-        GtkWidget *list;
-        GtkWidget *forget;
-        GtkWidget *child;
 
-        dialog = adw_preferences_window_new ();
-        adw_preferences_window_set_search_enabled (ADW_PREFERENCES_WINDOW (dialog), FALSE);
-        adw_preferences_window_set_can_navigate_back (ADW_PREFERENCES_WINDOW (dialog), FALSE);
-        native = gtk_widget_get_native (GTK_WIDGET (self));
-        gtk_window_set_transient_for (GTK_WINDOW (dialog), GTK_WINDOW (native));
-        gtk_window_set_title (GTK_WINDOW (dialog), _("Known Wi-Fi Networks"));
-        gtk_window_set_modal (GTK_WINDOW (dialog), TRUE);
-        gtk_window_set_default_size (GTK_WINDOW (dialog), 500, 400);
+        connection = cc_wifi_connection_row_get_connection (row);
 
-        page = adw_preferences_page_new ();
-        adw_preferences_window_add (ADW_PREFERENCES_WINDOW (dialog), ADW_PREFERENCES_PAGE (page));
+        // getting a new "local" connection, since we don't want to populate the secrets of the original connection
+        connection = NM_CONNECTION (nm_client_get_connection_by_id (self->client, nm_connection_get_id (connection)));
 
-        list_group = adw_preferences_group_new ();
-        adw_preferences_page_add (ADW_PREFERENCES_PAGE (page), ADW_PREFERENCES_GROUP (list_group));
-
-        list = GTK_WIDGET (cc_wifi_connection_list_new (self->client,
-                                                        NM_DEVICE_WIFI (self->device),
-                                                        FALSE, FALSE, TRUE));
-        listbox = cc_wifi_connection_list_get_list_box (CC_WIFI_CONNECTION_LIST (list));
-        gtk_list_box_set_selection_mode (listbox, GTK_SELECTION_NONE);
-        gtk_list_box_set_sort_func (listbox, (GtkListBoxSortFunc)history_sort, NULL, NULL);
-        adw_preferences_group_add (ADW_PREFERENCES_GROUP (list_group), list);
-
-        /* translators: This is the label for the "Forget wireless network" functionality */
-        forget = gtk_button_new_with_mnemonic (C_("Wi-Fi Network", "_Forget"));
-        gtk_widget_set_sensitive (forget, FALSE);
-        gtk_style_context_add_class (gtk_widget_get_style_context (forget), "destructive-action");
-
-        g_signal_connect (forget, "clicked",
-                          G_CALLBACK (forget_selected), list);
-        forget_group = adw_preferences_group_new ();
-        adw_preferences_group_add (ADW_PREFERENCES_GROUP (forget_group), forget);
-        adw_preferences_page_add (ADW_PREFERENCES_PAGE (page), ADW_PREFERENCES_GROUP (forget_group));
-
-        g_object_set_data (G_OBJECT (list), "forget", forget);
-        g_object_set_data (G_OBJECT (list), "net", self);
-
-        g_signal_connect_object (list, "add-row",
-                                 G_CALLBACK (on_connection_list_row_added_cb),
-                                 self,
-                                 G_CONNECT_SWAPPED);
-        g_signal_connect_object (list, "remove-row",
-                                 G_CALLBACK (on_connection_list_row_removed_cb),
-                                 self,
-                                 G_CONNECT_SWAPPED);
-        g_signal_connect_object (listbox, "row-activated",
-                                 G_CALLBACK (on_connection_list_row_activated_cb),
-                                 self,
-                                 G_CONNECT_SWAPPED);
-        g_signal_connect_object (list, "configure",
-                                 G_CALLBACK (show_details_for_row),
-                                 self,
-                                 G_CONNECT_SWAPPED);
-
-        for (child = gtk_widget_get_first_child (GTK_WIDGET (listbox));
-             child;
-             child = gtk_widget_get_next_sibling (child))
-          {
-            on_connection_list_row_added_cb (self,
-                                             CC_WIFI_CONNECTION_ROW (child),
-                                             CC_WIFI_CONNECTION_LIST (list));
-          }
-
-        gtk_window_present (GTK_WINDOW (dialog));
-        gtk_popover_popdown (self->header_button_popover);
+        dialog = cc_qr_code_dialog_new (connection);
+        adw_dialog_present (ADW_DIALOG (dialog), GTK_WIDGET (self));
 }
 
 static void
-on_popover_row_activated_cb (GtkListBox     *list,
-                             GtkListBoxRow  *row,
-                             gpointer        user_data)
+on_connect_hidden_network (NetDeviceWifi *self)
 {
-        NetDeviceWifi *self = user_data;
+        connect_hidden (self);
+}
 
-        if (row == self->connect_hidden_row)
-                connect_hidden (self);
-        else if (row == self->start_hotspot_row)
-                start_hotspot (self);
-        else
-                show_history (self);
+static void
+on_wifi_hotspot_network (NetDeviceWifi *self)
+{
+        start_hotspot (self);
 }
 
 static void
@@ -1162,6 +1068,7 @@ net_device_wifi_class_init (NetDeviceWifiClass *klass)
         GObjectClass *object_class = G_OBJECT_CLASS (klass);
         GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
 
+        object_class->dispose = net_device_wifi_dispose;
         object_class->finalize = net_device_wifi_finalize;
         object_class->get_property = net_device_wifi_get_property;
 
@@ -1175,23 +1082,25 @@ net_device_wifi_class_init (NetDeviceWifiClass *klass)
 
         gtk_widget_class_set_template_from_resource (widget_class, "/org/gnome/control-center/network/network-wifi.ui");
 
-        gtk_widget_class_bind_template_child (widget_class, NetDeviceWifi, center_box);
+        gtk_widget_class_bind_template_child (widget_class, NetDeviceWifi, wifi_headerbar_title);
+        gtk_widget_class_bind_template_child (widget_class, NetDeviceWifi, device_enable_row);
+        gtk_widget_class_bind_template_child (widget_class, NetDeviceWifi, saved_network_row);
         gtk_widget_class_bind_template_child (widget_class, NetDeviceWifi, connect_hidden_row);
-        gtk_widget_class_bind_template_child (widget_class, NetDeviceWifi, device_off_switch);
-        gtk_widget_class_bind_template_child (widget_class, NetDeviceWifi, header_box);
-        gtk_widget_class_bind_template_child (widget_class, NetDeviceWifi, header_button_popover);
+        gtk_widget_class_bind_template_child (widget_class, NetDeviceWifi, hotspot_row);
+        gtk_widget_class_bind_template_child (widget_class, NetDeviceWifi, details_box);
         gtk_widget_class_bind_template_child (widget_class, NetDeviceWifi, hotspot_box);
         gtk_widget_class_bind_template_child (widget_class, NetDeviceWifi, hotspot_name_row);
         gtk_widget_class_bind_template_child (widget_class, NetDeviceWifi, hotspot_security_row);
         gtk_widget_class_bind_template_child (widget_class, NetDeviceWifi, hotspot_password_row);
         gtk_widget_class_bind_template_child (widget_class, NetDeviceWifi, listbox_box);
         gtk_widget_class_bind_template_child (widget_class, NetDeviceWifi, stack);
-        gtk_widget_class_bind_template_child (widget_class, NetDeviceWifi, start_hotspot_row);
-        gtk_widget_class_bind_template_child (widget_class, NetDeviceWifi, status_label);
-        gtk_widget_class_bind_template_child (widget_class, NetDeviceWifi, title_label);
+        gtk_widget_class_bind_template_child (widget_class, NetDeviceWifi, saved_networks_dialog);
+        gtk_widget_class_bind_template_child (widget_class, NetDeviceWifi, saved_networks_toast_overlay);
+        gtk_widget_class_bind_template_child (widget_class, NetDeviceWifi, saved_networks_box);
 
         gtk_widget_class_bind_template_callback (widget_class, device_off_switch_changed_cb);
-        gtk_widget_class_bind_template_callback (widget_class, on_popover_row_activated_cb);
+        gtk_widget_class_bind_template_callback (widget_class, on_connect_hidden_network);
+        gtk_widget_class_bind_template_callback (widget_class, on_wifi_hotspot_network);
 }
 
 static void
@@ -1218,14 +1127,14 @@ nm_client_on_permission_change (NetDeviceWifi *self) {
         caps = nm_device_wifi_get_capabilities (NM_DEVICE_WIFI (self->device));
         if (perm != NM_CLIENT_PERMISSION_RESULT_YES &&
                 perm != NM_CLIENT_PERMISSION_RESULT_AUTH) {
-                gtk_widget_set_tooltip_text (GTK_WIDGET (self->start_hotspot_row), _("System policy prohibits use as a Hotspot"));
-                gtk_widget_set_sensitive (GTK_WIDGET (self->start_hotspot_row), FALSE);
+                gtk_widget_set_tooltip_text (GTK_WIDGET (self->hotspot_row), _("System policy prohibits use as a Hotspot"));
+                gtk_widget_set_sensitive (GTK_WIDGET (self->hotspot_row), FALSE);
         } else if (!(caps & (NM_WIFI_DEVICE_CAP_AP | NM_WIFI_DEVICE_CAP_ADHOC))) {
-                gtk_widget_set_tooltip_text (GTK_WIDGET (self->start_hotspot_row), _("Wireless device does not support Hotspot mode"));
-                gtk_widget_set_sensitive (GTK_WIDGET (self->start_hotspot_row), FALSE);
-        } else
-                gtk_widget_set_sensitive (GTK_WIDGET (self->start_hotspot_row), TRUE);
-
+                gtk_widget_set_tooltip_text (GTK_WIDGET (self->hotspot_row), _("Wireless device does not support Hotspot mode"));
+                gtk_widget_set_sensitive (GTK_WIDGET (self->hotspot_row), FALSE);
+        } else {
+                gtk_widget_set_sensitive (GTK_WIDGET (self->hotspot_row), nm_client_wireless_get_enabled (self->client));
+        }
 }
 
 NetDeviceWifi *
@@ -1233,9 +1142,9 @@ net_device_wifi_new (CcPanel *panel, NMClient *client, NMDevice *device)
 {
         NetDeviceWifi *self;
         GtkListBox *listbox;
-        GtkWidget *list;
+        CcWifiConnectionList *list;
 
-        self = g_object_new (net_device_wifi_get_type (), NULL);
+        self = g_object_new (NET_TYPE_DEVICE_WIFI, NULL);
         self->panel = panel;
         self->client = g_object_ref (client);
         self->device = g_object_ref (device);
@@ -1245,18 +1154,38 @@ net_device_wifi_new (CcPanel *panel, NMClient *client, NMDevice *device)
 
         g_signal_connect_object (device, "state-changed", G_CALLBACK (nm_device_wifi_refresh_ui), self, G_CONNECT_SWAPPED);
 
-        list = GTK_WIDGET (cc_wifi_connection_list_new (client, NM_DEVICE_WIFI (device), TRUE, TRUE, FALSE));
-        gtk_box_append (self->listbox_box, list);
+        /* Set up the main Visible Networks list */
+        list = cc_wifi_connection_list_new (client, NM_DEVICE_WIFI (device), TRUE, TRUE, FALSE, FALSE);
+        cc_wifi_connection_list_set_placeholder_text (list, _("Searching for networks…"));
+        gtk_box_append (self->listbox_box, GTK_WIDGET (list));
 
-        listbox = cc_wifi_connection_list_get_list_box (CC_WIFI_CONNECTION_LIST (list));
+        listbox = cc_wifi_connection_list_get_list_box (list);
         gtk_list_box_set_sort_func (listbox, (GtkListBoxSortFunc)ap_sort, self, NULL);
 
         g_signal_connect_object (listbox, "row-activated",
                                  G_CALLBACK (ap_activated), self, G_CONNECT_SWAPPED);
         g_signal_connect_object (list, "configure",
                                  G_CALLBACK (show_details_for_row), self, G_CONNECT_SWAPPED);
+        g_signal_connect_object (list, "show-qr-code",
+                                 G_CALLBACK (show_qr_code_for_row), self, G_CONNECT_SWAPPED);
         g_signal_connect_object (client, "notify",
                                  G_CALLBACK(nm_client_on_permission_change), self, G_CONNECT_SWAPPED);
+
+        /* Set up the Saved Networks list */
+        list = cc_wifi_connection_list_new (self->client, NM_DEVICE_WIFI (device), FALSE, FALSE, FALSE, TRUE);
+        cc_wifi_connection_list_set_placeholder_text (list, _("No saved networks"));
+        self->saved_networks_list = g_object_ref_sink (list);
+        adw_preferences_group_add (self->saved_networks_box, GTK_WIDGET (list));
+
+        listbox = cc_wifi_connection_list_get_list_box (list);
+        gtk_list_box_set_sort_func (listbox, (GtkListBoxSortFunc)history_sort, NULL, NULL);
+
+        g_signal_connect_object (list, "configure",
+                                 G_CALLBACK (show_details_for_row), self, G_CONNECT_SWAPPED);
+        g_signal_connect_object (list, "forget",
+                                 G_CALLBACK (forget_selected), self, G_CONNECT_SWAPPED);
+        g_signal_connect_object (list, "show_qr_code",
+                                 G_CALLBACK (show_qr_code_for_row), self, G_CONNECT_SWAPPED);
 
         nm_client_on_permission_change(self);
 
@@ -1276,21 +1205,21 @@ void
 net_device_wifi_set_title (NetDeviceWifi *self, const gchar *title)
 {
         g_return_if_fail (NET_IS_DEVICE_WIFI (self));
-        gtk_label_set_label (self->title_label, title);
+        adw_window_title_set_title (self->wifi_headerbar_title, title);
 }
 
 GtkWidget *
 net_device_wifi_get_header_widget (NetDeviceWifi *self)
 {
         g_return_val_if_fail (NET_IS_DEVICE_WIFI (self), NULL);
-        return GTK_WIDGET (self->header_box);
+        return GTK_WIDGET (self->details_box);
 }
 
 GtkWidget *
 net_device_wifi_get_title_widget (NetDeviceWifi *self)
 {
         g_return_val_if_fail (NET_IS_DEVICE_WIFI (self), NULL);
-        return GTK_WIDGET (self->center_box);
+        return GTK_WIDGET (self->wifi_headerbar_title);
 }
 
 void
@@ -1300,4 +1229,3 @@ net_device_wifi_turn_off_hotspot (NetDeviceWifi *self)
 
         stop_shared_connection (self);
 }
-

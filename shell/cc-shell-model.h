@@ -26,8 +26,7 @@
 
 G_BEGIN_DECLS
 
-#define CC_TYPE_SHELL_MODEL cc_shell_model_get_type()
-
+#define CC_TYPE_SHELL_MODEL (cc_shell_model_get_type ())
 G_DECLARE_FINAL_TYPE (CcShellModel, cc_shell_model, CC, SHELL_MODEL, GtkListStore)
 
 typedef enum
@@ -36,9 +35,10 @@ typedef enum
   CC_CATEGORY_PERSONALIZATION,
   CC_CATEGORY_ACCOUNT,
   CC_CATEGORY_HARDWARE,
-  CC_CATEGORY_PRIVACY,
   CC_CATEGORY_DEVICES,
   CC_CATEGORY_DETAILS,
+  CC_CATEGORY_SYSTEM,
+  CC_CATEGORY_PRIVACY,
   CC_CATEGORY_LAST
 } CcPanelCategory;
 
@@ -54,7 +54,6 @@ enum
   COL_GICON,
   COL_KEYWORDS,
   COL_VISIBILITY,
-  COL_HAS_SIDEBAR,
 
   N_COLS
 };

@@ -27,6 +27,8 @@
 
 G_BEGIN_DECLS
 
+#include "gsd-device-manager.h"
+
 /* struct to hold min/max info of the X and Y axis */
 typedef struct
 {
@@ -36,14 +38,14 @@ typedef struct
 	gdouble y_max;
 } XYinfo;
 
-#define CC_TYPE_CALIB_AREA cc_calib_area_get_type ()
+#define CC_TYPE_CALIB_AREA (cc_calib_area_get_type ())
 G_DECLARE_FINAL_TYPE (CcCalibArea, cc_calib_area, CC, CALIB_AREA, GtkWindow)
 
 typedef void (*FinishCallback) (CcCalibArea *area, gpointer user_data);
 
 CcCalibArea * cc_calib_area_new (GdkDisplay      *display,
                                  GdkMonitor     *monitor,
-                                 GdkDevice      *device,
+                                 GsdDevice      *device,
                                  FinishCallback  callback,
                                  gpointer        user_data,
                                  int             threshold_doubleclick,

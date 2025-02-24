@@ -23,19 +23,24 @@
 G_BEGIN_DECLS
 
 #define CC_TYPE_WIFI_CONNECTION_LIST (cc_wifi_connection_list_get_type())
-
 G_DECLARE_FINAL_TYPE (CcWifiConnectionList, cc_wifi_connection_list, CC, WIFI_CONNECTION_LIST, AdwBin)
 
 CcWifiConnectionList *cc_wifi_connection_list_new (NMClient     *client,
                                                    NMDeviceWifi *device,
                                                    gboolean      hide_unavailable,
                                                    gboolean      show_aps,
-                                                   gboolean      checkable);
+                                                   gboolean      checkable,
+                                                   gboolean      forgettable );
 
 
 void                  cc_wifi_connection_list_freeze (CcWifiConnectionList  *list);
 void                  cc_wifi_connection_list_thaw   (CcWifiConnectionList  *list);
 
 GtkListBox           *cc_wifi_connection_list_get_list_box (CcWifiConnectionList *self);
+
+gboolean              cc_wifi_connection_list_is_empty (CcWifiConnectionList *self);
+
+void                  cc_wifi_connection_list_set_placeholder_text (CcWifiConnectionList *self,
+                                                                    const gchar          *placeholder_text);
 
 G_END_DECLS

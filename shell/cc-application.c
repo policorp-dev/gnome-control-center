@@ -49,15 +49,28 @@ static void launch_panel_activated (GSimpleAction *action,
                                     GVariant      *parameter,
                                     gpointer       user_data);
 
+static void launch_single_panel_mode_activated (GSimpleAction *action,
+                                                GVariant      *parameter,
+                                                gpointer       user_data);
+
 static void help_activated         (GSimpleAction *action,
                                     GVariant      *parameter,
                                     gpointer       user_data);
+
+static void about_activated        (GSimpleAction *action,
+                                    GVariant      *parameter,
+                                    gpointer       user_data);
+
+static gboolean cmd_verbose_cb     (const char    *option_name,
+                                    const char    *value,
+                                    gpointer       data,
+                                    GError       **error);
 
 G_DEFINE_TYPE (CcApplication, cc_application, ADW_TYPE_APPLICATION)
 
 const GOptionEntry all_options[] = {
   { "version", 0, 0, G_OPTION_ARG_NONE, NULL, N_("Display version number"), NULL },
-  { "verbose", 'v', 0, G_OPTION_ARG_NONE, NULL, N_("Enable verbose mode"), NULL },
+  { "verbose", 'v', G_OPTION_FLAG_NO_ARG, G_OPTION_ARG_CALLBACK, cmd_verbose_cb, N_("Enable verbose mode. Specify multiple times to increase verbosity"), NULL },
   { "search", 's', 0, G_OPTION_ARG_STRING, NULL, N_("Search for the string"), "SEARCH" },
   { "list", 'l', 0, G_OPTION_ARG_NONE, NULL, N_("List possible panel names and exit"), NULL },
   { G_OPTION_REMAINING, '\0', 0, G_OPTION_ARG_FILENAME_ARRAY, NULL, N_("Panel to display"), N_("[PANEL] [ARGUMENT…]") },
@@ -66,8 +79,10 @@ const GOptionEntry all_options[] = {
 
 static const GActionEntry cc_app_actions[] = {
   { "launch-panel", launch_panel_activated, "(sav)", NULL, NULL, { 0 } },
+  { "launch-single-panel-mode", launch_single_panel_mode_activated, "(sav)", NULL, NULL, { 0 } },
   { "help", help_activated, NULL, NULL, NULL, { 0 } },
-  { "quit", cc_application_quit, NULL, NULL, NULL, { 0 } }
+  { "quit", cc_application_quit, NULL, NULL, NULL, { 0 } },
+  { "about", about_activated, NULL, NULL, NULL, { 0 } }
 };
 
 static void
@@ -78,6 +93,7 @@ help_activated (GSimpleAction *action,
   CcApplication *self = CC_APPLICATION (user_data);
   CcPanel *panel;
   GtkWidget *window;
+  g_autoptr(GtkUriLauncher) launcher = NULL;
   const char *uri = NULL;
 
   panel = cc_shell_get_active_panel (CC_SHELL (self->window));
@@ -85,9 +101,40 @@ help_activated (GSimpleAction *action,
     uri = cc_panel_get_help_uri (panel);
 
   window = cc_shell_get_toplevel (CC_SHELL (self->window));
-  gtk_show_uri (GTK_WINDOW (window),
-                uri ? uri : "help:gnome-help/prefs",
-                GDK_CURRENT_TIME);
+
+  launcher = gtk_uri_launcher_new (uri ? uri : "help:gnome-help/prefs");
+  gtk_uri_launcher_launch (launcher, GTK_WINDOW (window), NULL, NULL, NULL);
+}
+
+static void
+about_activated (GSimpleAction *action,
+                 GVariant      *parameter,
+                 gpointer       user_data)
+
+{
+  CcApplication *self = CC_APPLICATION (user_data);
+  AdwDialog *about_dialog;
+  const char *developer_name;
+
+  about_dialog = adw_about_dialog_new_from_appdata ("/org/gnome/Settings/appdata", NULL);
+  adw_about_dialog_set_version (ADW_ABOUT_DIALOG (about_dialog), VERSION);
+  developer_name = adw_about_dialog_get_developer_name (ADW_ABOUT_DIALOG (about_dialog));
+  /* Translators should localize the following string which will be displayed in the About dialog giving credit to the translator(s). */
+  adw_about_dialog_set_translator_credits (ADW_ABOUT_DIALOG (about_dialog), _("translator-credits"));
+  adw_about_dialog_set_copyright (ADW_ABOUT_DIALOG (about_dialog), g_strdup_printf (_("© 1998 %s"), developer_name));
+
+  adw_dialog_present (about_dialog, GTK_WIDGET (self->window));
+}
+
+static gboolean
+cmd_verbose_cb (const char  *option_name,
+                const char  *value,
+                gpointer     data,
+                GError     **error)
+{
+  cc_log_increase_verbosity ();
+
+  return TRUE;
 }
 
 static void
@@ -113,14 +160,62 @@ launch_panel_activated (GSimpleAction *action,
   g_application_activate (G_APPLICATION (self));
 }
 
+static void
+launch_single_panel_mode_activated (GSimpleAction *action,
+                                    GVariant      *parameter,
+                                    gpointer       user_data)
+{
+  CcApplication *self = CC_APPLICATION (user_data);
+
+  cc_window_enable_single_panel_mode (self->window);
+
+  launch_panel_activated (action, parameter, user_data);
+}
+
+static char **
+get_current_desktops (void)
+{
+  const char *envvar;
+
+  envvar = g_getenv ("XDG_CURRENT_DESKTOP");
+
+  if (!envvar)
+    return g_new0 (char *, 0 + 1);
+
+  return g_strsplit (envvar, G_SEARCHPATH_SEPARATOR_S, 0);
+}
+
+static gboolean
+is_supported_desktop (void)
+{
+  g_auto(GStrv) desktops = NULL;
+  guint i;
+
+  desktops = get_current_desktops ();
+  for (i = 0; desktops[i] != NULL; i++)
+    {
+      /* This matches OnlyShowIn in gnome-control-center.desktop.in.in */
+      if (g_ascii_strcasecmp (desktops[i], "GNOME") == 0)
+        return TRUE;
+    }
+
+  return FALSE;
+}
+
 static gint
 cc_application_handle_local_options (GApplication *application,
                                      GVariantDict *options)
 {
   if (g_variant_dict_contains (options, "version"))
     {
-      g_print ("%s %s\n", PACKAGE, VERSION);
+      g_print ("Local options %s %s\n", PACKAGE, VERSION);
       return 0;
+    }
+
+  if (!is_supported_desktop ())
+    {
+      g_printerr ("Running gnome-control-center is only supported under GNOME and Unity, exiting\n");
+      return 1;
     }
 
   if (g_variant_dict_contains (options, "list"))
@@ -225,6 +320,8 @@ cc_application_startup (GApplication *application)
 
   G_APPLICATION_CLASS (cc_application_parent_class)->startup (application);
 
+  gtk_window_set_default_icon_name (APPLICATION_ID);
+
   gtk_application_set_accels_for_action (GTK_APPLICATION (application),
                                          "app.help", help_accels);
 
@@ -292,7 +389,7 @@ GtkApplication *
 cc_application_new (void)
 {
   return g_object_new (CC_TYPE_APPLICATION,
-                       "application-id", "org.gnome.Settings",
+                       "application-id", APPLICATION_ID,
                        "flags", G_APPLICATION_HANDLES_COMMAND_LINE,
                        NULL);
 }

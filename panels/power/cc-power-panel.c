@@ -28,47 +28,49 @@
 
 #include "shell/cc-object-storage.h"
 #include "cc-battery-row.h"
+#include "cc-hostname.h"
+#include "cc-number-row.h"
 #include "cc-power-profile-row.h"
 #include "cc-power-profile-info-row.h"
 #include "cc-power-panel.h"
 #include "cc-power-resources.h"
-#include "cc-util.h"
+#include "cc-ui-util.h"
 
 struct _CcPowerPanel
 {
   CcPanel            parent_instance;
 
-  GtkListBoxRow     *als_row;
-  GtkSwitch         *als_switch;
-  GtkDialog         *automatic_suspend_dialog;
-  GtkLabel          *automatic_suspend_label;
-  GtkListBoxRow     *automatic_suspend_row;
+  GtkStack           *title_stack;
+  AdwPreferencesPage *general_page;
+  AdwPreferencesPage *power_saving_page;
+  AdwViewStackPage   *power_saving_stack_page;
+
+  AdwSwitchRow      *als_row;
+  AdwPreferencesGroup *battery_charging_section;
   GtkListBox        *battery_listbox;
-  AdwActionRow      *battery_percentage_row;
-  GtkSwitch         *battery_percentage_switch;
-  GtkSizeGroup      *battery_row_sizegroup;
+  AdwSwitchRow      *battery_percentage_row;
   AdwPreferencesGroup *battery_section;
-  AdwComboRow       *blank_screen_row;
+  AdwSwitchRow      *blank_screen_switch_row;
+  CcNumberRow       *blank_screen_delay_row;
+  AdwPreferencesGroup *blank_screen_group;
   GtkListBox        *device_listbox;
   AdwPreferencesGroup *device_section;
-  GtkListBoxRow     *dim_screen_row;
-  GtkSwitch         *dim_screen_switch;
+  AdwSwitchRow      *dim_screen_row;
   AdwPreferencesGroup *general_section;
-  GtkSizeGroup      *level_sizegroup;
-  AdwComboRow       *power_button_row;
+  GtkCheckButton    *maximize_charge_radio;
+  GtkCheckButton    *preserve_battery_radio;
+  CcNumberRow       *power_button_row;
   GtkListBox        *power_profile_listbox;
   GtkListBox        *power_profile_info_listbox;
   AdwPreferencesGroup *power_profile_section;
-  AdwActionRow      *power_saver_low_battery_row;
-  GtkSwitch         *power_saver_low_battery_switch;
-  GtkSizeGroup      *row_sizegroup;
-  GtkComboBox       *suspend_on_battery_delay_combo;
-  GtkLabel          *suspend_on_battery_delay_label;
-  GtkLabel          *suspend_on_battery_label;
-  GtkSwitch         *suspend_on_battery_switch;
-  GtkComboBox       *suspend_on_ac_delay_combo;
-  GtkLabel          *suspend_on_ac_label;
-  GtkSwitch         *suspend_on_ac_switch;
+  AdwSwitchRow      *power_saver_low_battery_row;
+  AdwPreferencesGroup *power_saving_group;
+  CcNumberRow       *suspend_on_battery_delay_row;
+  AdwSwitchRow      *suspend_on_battery_switch_row;
+  AdwPreferencesGroup *suspend_on_battery_group;
+  CcNumberRow       *suspend_on_ac_delay_row;
+  AdwSwitchRow      *suspend_on_ac_switch_row;
+  AdwPreferencesGroup *suspend_on_ac_group;
 
   GSettings     *gsd_settings;
   GSettings     *session_settings;
@@ -103,91 +105,22 @@ cc_power_panel_get_help_uri (CcPanel *panel)
   return "help:gnome-help/power";
 }
 
-static char *
-get_chassis_type (GCancellable *cancellable)
-{
-  g_autoptr(GError) error = NULL;
-  g_autoptr(GVariant) inner = NULL;
-  g_autoptr(GVariant) variant = NULL;
-  g_autoptr(GDBusConnection) connection = NULL;
-
-  connection = g_bus_get_sync (G_BUS_TYPE_SYSTEM,
-                               cancellable,
-                               &error);
-  if (!connection)
-    {
-      if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-        g_warning ("system bus not available: %s", error->message);
-      return NULL;
-    }
-
-  variant = g_dbus_connection_call_sync (connection,
-                                         "org.freedesktop.hostname1",
-                                         "/org/freedesktop/hostname1",
-                                         "org.freedesktop.DBus.Properties",
-                                         "Get",
-                                         g_variant_new ("(ss)",
-                                                        "org.freedesktop.hostname1",
-                                                        "Chassis"),
-                                         NULL,
-                                         G_DBUS_CALL_FLAGS_NONE,
-                                         -1,
-                                         cancellable,
-                                         &error);
-  if (!variant)
-    {
-      if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-        g_debug ("Failed to get property '%s': %s", "Chassis", error->message);
-      return NULL;
-    }
-
-  g_variant_get (variant, "(v)", &inner);
-  return g_variant_dup_string (inner, NULL);
-}
-
 static void
-load_custom_css (CcPowerPanel *self,
-                 const char   *path)
-{
-  g_autoptr(GtkCssProvider) provider = NULL;
-
-  /* use custom CSS */
-  provider = gtk_css_provider_new ();
-  gtk_css_provider_load_from_resource (provider, path);
-  gtk_style_context_add_provider_for_display (gdk_display_get_default (),
-                                              GTK_STYLE_PROVIDER (provider),
-                                              GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-}
-
-static void
-add_battery (CcPowerPanel *panel, UpDevice *device, gboolean primary)
+add_battery (CcPowerPanel *self, UpDevice *device, gboolean primary)
 {
   CcBatteryRow *row = cc_battery_row_new (device, primary);
-  cc_battery_row_set_level_sizegroup (row, panel->level_sizegroup);
-  cc_battery_row_set_row_sizegroup (row, panel->battery_row_sizegroup);
 
-  gtk_list_box_append (panel->battery_listbox, GTK_WIDGET (row));
-  gtk_widget_set_visible (GTK_WIDGET (panel->battery_section), TRUE);
+  gtk_list_box_append (self->battery_listbox, GTK_WIDGET (row));
+  gtk_widget_set_visible (GTK_WIDGET (self->battery_section), TRUE);
 }
 
 static void
 add_device (CcPowerPanel *self, UpDevice *device)
 {
   CcBatteryRow *row = cc_battery_row_new (device, FALSE);
-  cc_battery_row_set_level_sizegroup (row, self->level_sizegroup);
-  cc_battery_row_set_row_sizegroup (row, self->row_sizegroup);
 
   gtk_list_box_append (self->device_listbox, GTK_WIDGET (row));
   gtk_widget_set_visible (GTK_WIDGET (self->device_section), TRUE);
-}
-
-static void
-empty_listbox (GtkListBox *listbox)
-{
-  GtkWidget *child;
-
-  while ((child = gtk_widget_get_first_child (GTK_WIDGET (listbox))) != NULL)
-    gtk_list_box_remove (listbox, child);
 }
 
 static void
@@ -203,20 +136,119 @@ update_power_saver_low_battery_row_visibility (CcPowerPanel *self)
 }
 
 static void
+battery_health_radio_changed_cb (CcPowerPanel *self)
+{
+  guint i;
+  g_autoptr (GDBusConnection) connection = NULL;
+  g_autoptr (GVariant) variant = NULL;
+  g_autoptr (GError) error = NULL;
+  gboolean enabled;
+
+  enabled = gtk_check_button_get_active (GTK_CHECK_BUTTON (self->preserve_battery_radio));
+  g_debug ("Setting preserve battery health enabled %s", enabled ? "on" : "off");
+
+  connection = g_bus_get_sync (G_BUS_TYPE_SYSTEM,
+                               cc_panel_get_cancellable (CC_PANEL (self)),
+                               &error);
+  if (!connection)
+    {
+      if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        g_warning ("system bus not available: %s", error->message);
+      return;
+    }
+
+  for (i = 0; self->devices != NULL && i < self->devices->len; i++)
+    {
+      UpDevice *device = (UpDevice*) g_ptr_array_index (self->devices, i);
+      UpDeviceKind kind;
+      gboolean is_power_supply = FALSE;
+      gboolean is_charge_threshold_supported = FALSE;
+      gboolean is_charge_threshold_enabled = FALSE;
+      g_object_get (device,
+                    "kind", &kind,
+                    "power-supply", &is_power_supply,
+                    "charge-threshold-supported", &is_charge_threshold_supported,
+                    "charge-threshold-enabled", &is_charge_threshold_enabled,
+                    NULL);
+      if (kind == UP_DEVICE_KIND_BATTERY && is_power_supply && is_charge_threshold_supported)
+        {
+          g_debug ("%s charge limit for %s", enabled ? "Enable": "Disable", up_device_get_object_path (device));
+          variant = g_dbus_connection_call_sync (connection,
+                                                 "org.freedesktop.UPower",
+                                                 up_device_get_object_path (device),
+                                                 "org.freedesktop.UPower.Device",
+                                                 "EnableChargeThreshold",
+                                                 g_variant_new ("(b)", enabled),
+                                                 NULL,
+                                                 G_DBUS_CALL_FLAGS_NONE,
+                                                 -1,
+                                                 NULL,
+                                                 &error);
+          if (!variant)
+            {
+              if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+                g_debug ("Failed to call %s(): %s", "EnableChargeThreshold", error->message);
+            }
+        }
+    }
+}
+
+static void
+ensure_power_saving_title (CcPowerPanel *self)
+{
+  const char *power_saving_title;
+
+  /* If we have batteries, we are in split-page mode, so we don't have to set a title */
+  if (self->has_batteries)
+    return;
+
+  /* TRANSLATORS: This is the same title as the title from the .ui file, but without mnemonic */
+  power_saving_title = _("Power Saving");
+  if (gtk_widget_is_visible (GTK_WIDGET (self->power_saving_group)))
+    {
+      adw_preferences_group_set_title (self->power_saving_group, power_saving_title);
+      adw_preferences_group_set_title (self->blank_screen_group, "");
+    }
+  else
+    {
+      adw_preferences_group_set_title (self->blank_screen_group, power_saving_title);
+    }
+}
+
+static void
+power_saving_group_visibility_cb (CcPowerPanel *self)
+{
+  gboolean visible;
+
+  visible = gtk_widget_get_visible (GTK_WIDGET (self->als_row)) ||
+            gtk_widget_get_visible (GTK_WIDGET (self->dim_screen_row)) ||
+            gtk_widget_get_visible (GTK_WIDGET (self->power_saver_low_battery_row));
+
+  gtk_widget_set_visible (GTK_WIDGET (self->power_saving_group), visible);
+
+  ensure_power_saving_title (self);
+}
+
+static void
 up_client_changed (CcPowerPanel *self)
 {
   gint i;
   UpDeviceKind kind;
   guint n_batteries;
   gboolean on_ups;
+  gboolean charge_threshold_supported;
+  gboolean charge_threshold_enabled;
   g_autoptr(UpDevice) composite = NULL;
 
-  empty_listbox (self->battery_listbox);
-  gtk_widget_hide (GTK_WIDGET (self->battery_section));
+  gtk_list_box_remove_all (self->battery_listbox);
+  gtk_widget_set_visible (GTK_WIDGET (self->battery_section), FALSE);
 
-  empty_listbox (self->device_listbox);
-  gtk_widget_hide (GTK_WIDGET (self->device_section));
+  gtk_widget_set_visible (GTK_WIDGET (self->battery_charging_section), FALSE);
+  gtk_list_box_remove_all (self->device_listbox);
+  gtk_widget_set_visible (GTK_WIDGET (self->device_section), FALSE);
 
+  charge_threshold_supported = FALSE;
+  charge_threshold_enabled = FALSE;
   on_ups = FALSE;
   n_batteries = 0;
   composite = up_client_get_display_device (self->up_client);
@@ -234,6 +266,9 @@ up_client_changed (CcPowerPanel *self)
         {
           UpDevice *device = (UpDevice*) g_ptr_array_index (self->devices, i);
           gboolean is_power_supply = FALSE;
+          gboolean is_charge_threshold_supported = FALSE;
+          gboolean is_charge_threshold_enabled = FALSE;
+
           g_object_get (device,
                         "kind", &kind,
                         "power-supply", &is_power_supply,
@@ -247,14 +282,32 @@ up_client_changed (CcPowerPanel *self)
                   is_extra_battery = TRUE;
                   g_object_set_data (G_OBJECT (device), "is-main-battery", GINT_TO_POINTER(TRUE));
                 }
+
+                g_object_get (device,
+                              "charge-threshold-enabled", &is_charge_threshold_enabled,
+                              "charge-threshold-supported", &is_charge_threshold_supported,
+                               NULL);
+
+                /* If any of the batteries support setting charge thresholds show a switch */
+                if (is_charge_threshold_supported)
+                  charge_threshold_supported = TRUE;
+
+                if (is_charge_threshold_enabled)
+                  charge_threshold_enabled = TRUE;
             }
         }
     }
 
   if (n_batteries > 1)
-    adw_preferences_group_set_title (self->battery_section, _("Batteries"));
+    adw_preferences_group_set_title (self->battery_section, _("Battery Levels"));
+  else if (on_ups)
+    {
+      /* Translators: UPS is an Uninterruptible Power Supply:
+       * https://en.wikipedia.org/wiki/Uninterruptible_power_supply */
+      adw_preferences_group_set_title (self->battery_section, _("UPS"));
+    }
   else
-    adw_preferences_group_set_title (self->battery_section, _("Battery"));
+    adw_preferences_group_set_title (self->battery_section, _("Battery Level"));
 
   if (!on_ups && n_batteries > 1)
     add_battery (self, composite, TRUE);
@@ -287,6 +340,19 @@ up_client_changed (CcPowerPanel *self)
         {
           add_device (self, device);
         }
+    }
+
+  if (charge_threshold_supported)
+    {
+      if (charge_threshold_enabled)
+        {
+          gtk_check_button_set_active (self->preserve_battery_radio, TRUE);
+        }
+      else
+        {
+          gtk_check_button_set_active (self->maximize_charge_radio, TRUE);
+        }
+      gtk_widget_set_visible (GTK_WIDGET (self->battery_charging_section), TRUE);
     }
 
   update_power_saver_low_battery_row_visibility (self);
@@ -326,10 +392,10 @@ up_client_device_added (CcPowerPanel *self,
 }
 
 static void
-als_switch_changed_cb (CcPowerPanel *self)
+als_row_changed_cb (CcPowerPanel *self)
 {
   gboolean enabled;
-  enabled = gtk_switch_get_active (self->als_switch);
+  enabled = adw_switch_row_get_active (self->als_row);
   g_debug ("Setting ALS enabled %s", enabled ? "on" : "off");
   g_settings_set_boolean (self->gsd_settings, "ambient-enabled", enabled);
 }
@@ -352,138 +418,16 @@ als_enabled_state_changed (CcPowerPanel *self)
 
   enabled = g_settings_get_boolean (self->gsd_settings, "ambient-enabled");
   g_debug ("ALS enabled: %s", enabled ? "on" : "off");
-  g_signal_handlers_block_by_func (self->als_switch, als_switch_changed_cb, self);
-  gtk_switch_set_active (self->als_switch, enabled);
+  g_signal_handlers_block_by_func (self->als_row, als_row_changed_cb, self);
+  adw_switch_row_set_active (self->als_row, enabled);
   gtk_widget_set_visible (GTK_WIDGET (self->als_row), visible && self->has_brightness);
-  g_signal_handlers_unblock_by_func (self->als_switch, als_switch_changed_cb, self);
+  g_signal_handlers_unblock_by_func (self->als_row, als_row_changed_cb, self);
 }
 
-static void
-combo_time_changed_cb (CcPowerPanel *self, GtkWidget *widget)
+static gboolean
+devices_have_batteries (GPtrArray *devices)
 {
-  GtkTreeIter iter;
-  GtkTreeModel *model;
-  gint value;
-  gboolean ret;
-  const gchar *key = (const gchar *)g_object_get_data (G_OBJECT(widget), "_gsettings_key");
-
-  /* no selection */
-  ret = gtk_combo_box_get_active_iter (GTK_COMBO_BOX(widget), &iter);
-  if (!ret)
-    return;
-
-  /* get entry */
-  model = gtk_combo_box_get_model (GTK_COMBO_BOX(widget));
-  gtk_tree_model_get (model, &iter,
-                      1, &value,
-                      -1);
-
-  /* set both keys */
-  g_settings_set_int (self->gsd_settings, key, value);
-}
-
-static void
-set_value_for_combo (GtkComboBox *combo_box, gint value)
-{
-  GtkTreeIter iter;
-  g_autoptr(GtkTreeIter) insert = NULL;
-  GtkTreeIter new;
-  GtkTreeModel *model;
-  gint value_tmp;
-  gint value_last = 0;
-  g_autofree gchar *text = NULL;
-  gboolean ret;
-
-  /* get entry */
-  model = gtk_combo_box_get_model (combo_box);
-  ret = gtk_tree_model_get_iter_first (model, &iter);
-  if (!ret)
-    return;
-
-  /* try to make the UI match the setting */
-  do
-    {
-      gtk_tree_model_get (model, &iter,
-                          ACTION_MODEL_VALUE, &value_tmp,
-                          -1);
-      if (value_tmp == value)
-        {
-          gtk_combo_box_set_active_iter (combo_box, &iter);
-          return;
-        }
-
-      /* Insert before if the next value is larger or the value is lower
-       * again (i.e. "Never" is zero and last). */
-      if (!insert && (value_tmp > value || value_last > value_tmp))
-        insert = gtk_tree_iter_copy (&iter);
-
-      value_last = value_tmp;
-    } while (gtk_tree_model_iter_next (model, &iter));
-
-  /* The value is not listed, so add it at the best point (or the end). */
-  gtk_list_store_insert_before (GTK_LIST_STORE (model), &new, insert);
-
-  text = cc_util_time_to_string_text (value * 1000);
-  gtk_list_store_set (GTK_LIST_STORE (model), &new,
-                      ACTION_MODEL_TEXT, text,
-                      ACTION_MODEL_VALUE, value,
-                      -1);
-  gtk_combo_box_set_active_iter (combo_box, &new);
-}
-
-static void
-set_value_for_combo_row (AdwComboRow *combo_row, gint value)
-{
-  g_autoptr (GObject) new_item = NULL;
-  gboolean insert = FALSE;
-  guint insert_before = 0;
   guint i;
-  GListModel *model;
-  gint value_last = 0;
-  g_autofree gchar *text = NULL;
-
-  /* try to make the UI match the setting */
-  model = adw_combo_row_get_model (combo_row);
-  for (i = 0; i < g_list_model_get_n_items (model); i++)
-    {
-      g_autoptr (GObject) item = g_list_model_get_item (model, i);
-      gint value_tmp = GPOINTER_TO_UINT (g_object_get_data (item, "value"));
-      if (value_tmp == value)
-        {
-          adw_combo_row_set_selected (combo_row, i);
-          return;
-        }
-
-      /* Insert before if the next value is larger or the value is lower
-       * again (i.e. "Never" is zero and last). */
-      if (!insert && (value_tmp > value || value_last > value_tmp))
-        {
-          insert = TRUE;
-          insert_before = i;
-        }
-
-      value_last = value_tmp;
-    }
-
-  /* The value is not listed, so add it at the best point (or the end). */
-  text = cc_util_time_to_string_text (value * 1000);
-  gtk_string_list_append (GTK_STRING_LIST (model), text);
-
-  new_item = g_list_model_get_item (model, i);
-  g_object_set_data (G_OBJECT (new_item), "value", GUINT_TO_POINTER (value));
-
-  adw_combo_row_set_selected (combo_row, insert_before);
-}
-
-static void
-set_ac_battery_ui_mode (CcPowerPanel *self)
-{
-  GPtrArray *devices;
-  guint i;
-
-  self->has_batteries = FALSE;
-  devices = up_client_get_devices2 (self->up_client);
-  g_debug ("got %d devices from upower\n", devices ? devices->len : 0);
 
   for (i = 0; devices != NULL && i < devices->len; i++)
     {
@@ -498,70 +442,20 @@ set_ac_battery_ui_mode (CcPowerPanel *self)
                     NULL);
       if (kind == UP_DEVICE_KIND_UPS ||
           (kind == UP_DEVICE_KIND_BATTERY && is_power_supply))
-        {
-          self->has_batteries = TRUE;
-          break;
-        }
+        return TRUE;
     }
-  g_clear_pointer (&devices, g_ptr_array_unref);
-
-  if (!self->has_batteries)
-    {
-      gtk_widget_hide (GTK_WIDGET (self->suspend_on_battery_switch));
-      gtk_widget_hide (GTK_WIDGET (self->suspend_on_battery_label));
-      gtk_widget_hide (GTK_WIDGET (self->suspend_on_battery_delay_label));
-      gtk_widget_hide (GTK_WIDGET (self->suspend_on_battery_delay_combo));
-      gtk_label_set_label (self->suspend_on_ac_label, _("When _idle"));
-    }
-}
-
-static gboolean
-keynav_failed_cb (CcPowerPanel *self, GtkDirectionType direction, GtkWidget *list)
-{
-  if (direction != GTK_DIR_UP && direction != GTK_DIR_DOWN)
-    return FALSE;
-
-  direction = GTK_DIR_UP ? GTK_DIR_TAB_BACKWARD : GTK_DIR_TAB_FORWARD;
-
-  return gtk_widget_child_focus (GTK_WIDGET (self), direction);
+  
+  return FALSE;
 }
 
 static void
-blank_screen_row_changed_cb (CcPowerPanel *self)
+set_ac_battery_ui_mode (CcPowerPanel *self)
 {
-  g_autoptr (GObject) item = NULL;
-  GListModel *model;
-  gint selected_index;
-  gint value;
-
-  model = adw_combo_row_get_model (self->blank_screen_row);
-  selected_index = adw_combo_row_get_selected (self->blank_screen_row);
-  if (selected_index == -1)
-    return;
-
-  item = g_list_model_get_item (model, selected_index);
-  value = GPOINTER_TO_UINT (g_object_get_data (item, "value"));
-
-  g_settings_set_uint (self->session_settings, "idle-delay", value);
-}
-
-static void
-power_button_row_changed_cb (CcPowerPanel *self)
-{
-  g_autoptr (GObject) item = NULL;
-  GListModel *model;
-  gint selected_index;
-  gint value;
-
-  model = adw_combo_row_get_model (self->power_button_row);
-  selected_index = adw_combo_row_get_selected (self->power_button_row);
-  if (selected_index == -1)
-    return;
-
-  item = g_list_model_get_item (model, selected_index);
-  value = GPOINTER_TO_UINT (g_object_get_data (G_OBJECT (item), "value"));
-
-  g_settings_set_enum (self->gsd_settings, "power-button-action", value);
+  if (self->has_batteries)
+    gtk_widget_set_visible (GTK_WIDGET (self->suspend_on_battery_group), TRUE);
+  else
+    adw_preferences_row_set_title (ADW_PREFERENCES_ROW (self->suspend_on_ac_switch_row),
+                                   adw_preferences_group_get_title (self->suspend_on_battery_group));
 }
 
 static void
@@ -609,37 +503,12 @@ iio_proxy_vanished_cb (GDBusConnection *connection,
   als_enabled_state_changed (self);
 }
 
-static void
-automatic_suspend_row_activated_cb (CcPowerPanel *self)
-{
-  GtkWidget *toplevel;
-  CcShell *shell;
-
-  shell = cc_panel_get_shell (CC_PANEL (self));
-  toplevel = cc_shell_get_toplevel (shell);
-  gtk_window_set_transient_for (GTK_WINDOW (self->automatic_suspend_dialog), GTK_WINDOW (toplevel));
-  gtk_window_set_modal (GTK_WINDOW (self->automatic_suspend_dialog), TRUE);
-  gtk_window_present (GTK_WINDOW (self->automatic_suspend_dialog));
-}
-
-static gboolean
-automatic_suspend_label_mnemonic_activate_cb (CcPowerPanel *self)
-{
-  automatic_suspend_row_activated_cb (self);
-  return TRUE;
-}
-
 static gboolean
 get_sleep_type (GValue   *value,
                 GVariant *variant,
                 gpointer  data)
 {
-  gboolean enabled;
-
-  if (g_strcmp0 (g_variant_get_string (variant, NULL), "nothing") == 0)
-    enabled = FALSE;
-  else
-    enabled = TRUE;
+  gboolean enabled = !g_str_equal (g_variant_get_string (variant, NULL), "nothing");
 
   g_value_set_boolean (value, enabled);
 
@@ -651,23 +520,17 @@ set_sleep_type (const GValue       *value,
                 const GVariantType *expected_type,
                 gpointer            data)
 {
-  GVariant *res;
+  const char *sleep_str = g_value_get_boolean (value) ? "suspend" : "nothing";
 
-  if (g_value_get_boolean (value))
-    res = g_variant_new_string ("suspend");
-  else
-    res = g_variant_new_string ("nothing");
-
-  return res;
+  return g_variant_new_string (sleep_str);
 }
 
 static void
-populate_power_button_row (AdwComboRow *combo_row,
+populate_power_button_row (CcNumberRow *row,
                            gboolean     can_suspend,
                            gboolean     can_hibernate)
 {
-  g_autoptr (GtkStringList) string_list = NULL;
-  struct {
+  static const struct {
     char *name;
     GsdPowerButtonActionType value;
   } actions[] = {
@@ -676,85 +539,20 @@ populate_power_button_row (AdwComboRow *combo_row,
     { N_("Hibernate"), GSD_POWER_BUTTON_ACTION_HIBERNATE },
     { N_("Nothing"), GSD_POWER_BUTTON_ACTION_NOTHING }
   };
-  guint item_index = 0;
   guint i;
 
-  string_list = gtk_string_list_new (NULL);
   for (i = 0; i < G_N_ELEMENTS (actions); i++)
     {
-      g_autoptr (GObject) item = NULL;
+      const char *name = actions[i].name;
+      const int value = actions[i].value;
 
-      if (!can_suspend && actions[i].value == GSD_POWER_BUTTON_ACTION_SUSPEND)
+      if (!can_suspend && value == GSD_POWER_BUTTON_ACTION_SUSPEND)
         continue;
 
-      if (!can_hibernate && actions[i].value == GSD_POWER_BUTTON_ACTION_HIBERNATE)
+      if (!can_hibernate && value == GSD_POWER_BUTTON_ACTION_HIBERNATE)
         continue;
 
-      gtk_string_list_append (string_list, _(actions[i].name));
-
-      item = g_list_model_get_item (G_LIST_MODEL (string_list), item_index++);
-      g_object_set_data (item, "value", GUINT_TO_POINTER (actions[i].value));
-    }
-
-  adw_combo_row_set_model (combo_row, G_LIST_MODEL (string_list));
-}
-
-#define NEVER 0
-
-static void
-update_automatic_suspend_label (CcPowerPanel *self)
-{
-  GsdPowerActionType ac_action;
-  GsdPowerActionType battery_action;
-  gint ac_timeout;
-  gint battery_timeout;
-  const gchar *s;
-
-  ac_action = g_settings_get_enum (self->gsd_settings, "sleep-inactive-ac-type");
-  battery_action = g_settings_get_enum (self->gsd_settings, "sleep-inactive-battery-type");
-  ac_timeout = g_settings_get_int (self->gsd_settings, "sleep-inactive-ac-timeout");
-  battery_timeout = g_settings_get_int (self->gsd_settings, "sleep-inactive-battery-timeout");
-
-  if (ac_timeout < 0)
-    g_warning ("Invalid negative timeout for 'sleep-inactive-ac-timeout': %d", ac_timeout);
-  if (battery_timeout < 0)
-    g_warning ("Invalid negative timeout for 'sleep-inactive-battery-timeout': %d", battery_timeout);
-
-  if (ac_action == GSD_POWER_ACTION_NOTHING || ac_timeout < 0)
-    ac_timeout = NEVER;
-  if (battery_action == GSD_POWER_ACTION_NOTHING || battery_timeout < 0)
-    battery_timeout = NEVER;
-
-  if (self->has_batteries)
-    {
-      if (ac_timeout == NEVER && battery_timeout == NEVER)
-        s = _("Off");
-      else if (ac_timeout == NEVER && battery_timeout > 0)
-        s = _("When on battery power");
-      else if (ac_timeout > 0 && battery_timeout == NEVER)
-        s = _("When plugged in");
-      else
-        s = _("On");
-    }
-  else
-    {
-      if (ac_timeout == NEVER)
-        s = _("Off");
-      else
-        s = _("On");
-    }
-
-  if (self->automatic_suspend_label)
-    gtk_label_set_label (self->automatic_suspend_label, s);
-}
-
-static void
-on_suspend_settings_changed (CcPowerPanel *self,
-                             const char   *key)
-{
-  if (g_str_has_prefix (key, "sleep-inactive-"))
-    {
-      update_automatic_suspend_label (self);
+      cc_number_row_add_value_full (row, value, _(name), CC_NUMBER_ORDER_DEFAULT);
     }
 }
 
@@ -832,32 +630,81 @@ got_brightness_cb (GObject      *source_object,
 }
 
 static void
-populate_blank_screen_row (AdwComboRow *combo_row)
+blank_screen_switch_cb (CcPowerPanel *self)
 {
-  g_autoptr (GtkStringList) string_list = NULL;
-  g_autoptr (GObject) never_object = NULL;
-  gint minutes[] = { 1, 2, 3, 4, 5, 8, 10, 12, 15 };
-  guint i;
-
-  string_list = gtk_string_list_new (NULL);
-  for (i = 0; i < G_N_ELEMENTS (minutes); i++)
+  if (adw_switch_row_get_active (self->blank_screen_switch_row))
     {
-      g_autoptr (GObject) item = NULL;
-      gchar *text = NULL;
+      /* "Reset" to the delay value if coming from a disabled state */
+      if (g_settings_get_uint (self->session_settings, "idle-delay") == 0)
+        {
+          guint position = adw_combo_row_get_selected (ADW_COMBO_ROW (self->blank_screen_delay_row));
 
-      /* Translators: Option for "Blank Screen" in "Power" panel */
-      text = g_strdup_printf (g_dngettext (GETTEXT_PACKAGE, "%d minute", "%d minutes", minutes[i]), minutes[i]);
-      gtk_string_list_append (string_list, text);
+          g_settings_set_uint (self->session_settings, "idle-delay",
+                               cc_number_row_get_value (self->blank_screen_delay_row, position));
+        }
 
-      item = g_list_model_get_item (G_LIST_MODEL (string_list), i);
-      g_object_set_data (item, "value", GUINT_TO_POINTER (minutes[i] * 60));
+      cc_number_row_bind_settings (self->blank_screen_delay_row, self->session_settings, "idle-delay");
+    }
+  else
+    {
+      cc_number_row_unbind_settings (self->blank_screen_delay_row);
+      g_settings_set_uint (self->session_settings, "idle-delay", 0);
+    }
+}
+
+#define BLANK_SCREEN_DEFAULT 300
+
+static void
+setup_blank_screen_rows (CcPowerPanel *self)
+{
+  if (g_settings_get_uint (self->session_settings, "idle-delay") != 0)
+    {
+      /* The handler sets up a GSettings binding */
+      adw_switch_row_set_active (self->blank_screen_switch_row, TRUE);
+    }
+  else
+    {
+      guint position;
+
+      /* Set the default value on the delay row to show what we'll get if enabled */
+      if (!cc_number_row_has_value (self->blank_screen_delay_row, BLANK_SCREEN_DEFAULT, &position))
+        position = cc_number_row_add_value (self->blank_screen_delay_row, BLANK_SCREEN_DEFAULT);
+
+      adw_combo_row_set_selected (ADW_COMBO_ROW (self->blank_screen_delay_row), position);
+    }
+}
+
+static void
+setup_suspend_delay_rows (CcPowerPanel *self)
+{
+  static const int normal_times[] = {900, 1200, 1500, 1800, 2700, 3600, 4800, 5400, 6000, 7200};
+  static const int mobile_times[] = {60, 120, 300, 600};
+  int i;
+
+  /* Use a different list of suspend times based on the chassis type */
+  if (g_strcmp0 (self->chassis_type, "tablet") == 0 ||
+      g_strcmp0 (self->chassis_type, "watch") == 0 ||
+      g_strcmp0 (self->chassis_type, "handset") == 0)
+    {
+      for (i = 0; i < G_N_ELEMENTS (mobile_times); i++)
+        {
+          cc_number_row_add_value (self->suspend_on_battery_delay_row, mobile_times[i]);
+          cc_number_row_add_value (self->suspend_on_ac_delay_row, mobile_times[i]);
+        }
+    }
+  else
+    {
+      for (i = 0; i < G_N_ELEMENTS (normal_times); i++)
+        {
+          cc_number_row_add_value (self->suspend_on_battery_delay_row, normal_times[i]);
+          cc_number_row_add_value (self->suspend_on_ac_delay_row, normal_times[i]);
+        }
     }
 
-  gtk_string_list_append (string_list, C_("Idle time", "Never"));
-  never_object = g_list_model_get_item (G_LIST_MODEL (string_list), i);
-  g_object_set_data (never_object, "value", GUINT_TO_POINTER (0));
-
-  adw_combo_row_set_model (combo_row, G_LIST_MODEL (string_list));
+  cc_number_row_bind_settings (self->suspend_on_battery_delay_row, self->gsd_settings,
+                               "sleep-inactive-battery-timeout");
+  cc_number_row_bind_settings (self->suspend_on_ac_delay_row, self->gsd_settings,
+                               "sleep-inactive-ac-timeout");
 }
 
 static void
@@ -865,7 +712,6 @@ setup_power_saving (CcPowerPanel *self)
 {
   g_autoptr(GDBusConnection) connection = NULL;
   g_autoptr(GError) error = NULL;
-  int value;
 
   /* ambient light sensor */
   self->iio_proxy_watch_id =
@@ -906,14 +752,10 @@ setup_power_saving (CcPowerPanel *self)
 
 
   g_settings_bind (self->gsd_settings, "idle-dim",
-                   self->dim_screen_switch, "active",
+                   self->dim_screen_row, "active",
                    G_SETTINGS_BIND_DEFAULT);
 
-  g_signal_handlers_block_by_func (self->blank_screen_row, blank_screen_row_changed_cb, self);
-  populate_blank_screen_row (self->blank_screen_row);
-  value = g_settings_get_uint (self->session_settings, "idle-delay");
-  set_value_for_combo_row (self->blank_screen_row, value);
-  g_signal_handlers_unblock_by_func (self->blank_screen_row, blank_screen_row_changed_cb, self);
+  setup_blank_screen_rows (self);
 
   /* The default values for these settings are unfortunate for us;
    * timeout == 0, action == suspend means 'do nothing' - just
@@ -932,44 +774,25 @@ setup_power_saving (CcPowerPanel *self)
       g_settings_set_int (self->gsd_settings, "sleep-inactive-battery-timeout", 1800);
     }
 
-  /* Automatic suspend row */
-  if (can_suspend_or_hibernate (self, "CanSuspend"))
+  /* Automatic suspend rows */
+  if (can_suspend_or_hibernate (self, "CanSuspend") && 
+      g_strcmp0 (self->chassis_type, "vm") != 0)
     {
-      gtk_widget_show (GTK_WIDGET (self->automatic_suspend_row));
-      gtk_accessible_update_property (GTK_ACCESSIBLE (self->automatic_suspend_row),
-                                      GTK_ACCESSIBLE_PROPERTY_LABEL, _("Automatic suspend"),
-                                      -1);
-
-      g_signal_connect_object (self->gsd_settings, "changed", G_CALLBACK (on_suspend_settings_changed), self, G_CONNECT_SWAPPED);
+      gtk_widget_set_visible (GTK_WIDGET (self->suspend_on_ac_group), TRUE);
 
       g_settings_bind_with_mapping (self->gsd_settings, "sleep-inactive-battery-type",
-                                    self->suspend_on_battery_switch, "active",
+                                    self->suspend_on_battery_switch_row, "active",
                                     G_SETTINGS_BIND_DEFAULT,
                                     get_sleep_type, set_sleep_type, NULL, NULL);
-
-      g_object_set_data (G_OBJECT (self->suspend_on_battery_delay_combo), "_gsettings_key", "sleep-inactive-battery-timeout");
-      value = g_settings_get_int (self->gsd_settings, "sleep-inactive-battery-timeout");
-      set_value_for_combo (self->suspend_on_battery_delay_combo, value);
-      g_signal_connect_object (self->suspend_on_battery_delay_combo, "changed",
-                               G_CALLBACK (combo_time_changed_cb), self, G_CONNECT_SWAPPED);
-      g_object_bind_property (self->suspend_on_battery_switch, "active", self->suspend_on_battery_delay_combo, "sensitive",
-                              G_BINDING_DEFAULT | G_BINDING_SYNC_CREATE);
 
       g_settings_bind_with_mapping (self->gsd_settings, "sleep-inactive-ac-type",
-                                    self->suspend_on_ac_switch, "active",
+                                    self->suspend_on_ac_switch_row, "active",
                                     G_SETTINGS_BIND_DEFAULT,
                                     get_sleep_type, set_sleep_type, NULL, NULL);
 
-      g_object_set_data (G_OBJECT (self->suspend_on_ac_delay_combo), "_gsettings_key", "sleep-inactive-ac-timeout");
-      value = g_settings_get_int (self->gsd_settings, "sleep-inactive-ac-timeout");
-      set_value_for_combo (self->suspend_on_ac_delay_combo, value);
-      g_signal_connect_object (self->suspend_on_ac_delay_combo, "changed",
-                               G_CALLBACK (combo_time_changed_cb), self, G_CONNECT_SWAPPED);
-      g_object_bind_property (self->suspend_on_ac_switch, "active", self->suspend_on_ac_delay_combo, "sensitive",
-                              G_BINDING_DEFAULT | G_BINDING_SYNC_CREATE);
+      setup_suspend_delay_rows (self);
 
       set_ac_battery_ui_mode (self);
-      update_automatic_suspend_label (self);
     }
 }
 
@@ -992,12 +815,17 @@ performance_profile_set_active (CcPowerPanel  *self,
   CcPowerProfile profile = cc_power_profile_from_str (profile_str);
   GtkCheckButton *button;
 
-  button = cc_power_profile_row_get_radio_button (CC_POWER_PROFILE_ROW (self->power_profiles_row[profile]));
-  if (!button) {
-    g_warning ("Not setting profile '%s' as it doesn't have a widget", profile_str);
+  /* FIXME: We don't know what to do with unknown profiles */
+  if (profile == CC_POWER_PROFILE_UNKNOWN)
     return;
-  }
-  gtk_check_button_set_active (GTK_CHECK_BUTTON (button), TRUE);
+
+  button = cc_power_profile_row_get_radio_button (self->power_profiles_row[profile]);
+  if (!button)
+    {
+      g_warning ("Not setting profile '%s' as it doesn't have a widget", profile_str);
+      return;
+    }
+  gtk_check_button_set_active (button, TRUE);
 }
 
 static void
@@ -1012,8 +840,8 @@ power_profile_update_info_boxes (CcPowerPanel *self)
   CcPowerProfileInfoRow *row;
   int next_insert = 0;
 
-  empty_listbox (self->power_profile_info_listbox);
-  gtk_widget_hide (GTK_WIDGET (self->power_profile_info_listbox));
+  gtk_list_box_remove_all (self->power_profile_info_listbox);
+  gtk_widget_set_visible (GTK_WIDGET (self->power_profile_info_listbox), FALSE);
 
   profile_variant = g_dbus_proxy_get_cached_property (self->power_profiles_proxy, "ActiveProfile");
   if (!profile_variant)
@@ -1030,14 +858,14 @@ power_profile_update_info_boxes (CcPowerPanel *self)
     {
       const char *text;
 
-      gtk_widget_show (GTK_WIDGET (self->power_profile_info_listbox));
+      gtk_widget_set_visible (GTK_WIDGET (self->power_profile_info_listbox), TRUE);
 
       if (g_str_equal (degraded, "high-operating-temperature"))
-        text = _("Performance mode temporarily disabled due to high operating temperature.");
+        text = _("Performance mode temporarily disabled due to high operating temperature");
       else if (g_str_equal (degraded, "lap-detected"))
         text = _("Lap detected: performance mode temporarily unavailable. Move the device to a stable surface to restore.");
       else
-        text = _("Performance mode temporarily disabled.");
+        text = _("Performance mode temporarily disabled");
 
       row = cc_power_profile_info_row_new (text);
       gtk_list_box_append (self->power_profile_info_listbox, GTK_WIDGET (row));
@@ -1068,7 +896,7 @@ power_profile_update_info_boxes (CcPowerPanel *self)
       if (!app_id)
         continue;
 
-      gtk_widget_show (GTK_WIDGET (self->power_profile_info_listbox));
+      gtk_widget_set_visible (GTK_WIDGET (self->power_profile_info_listbox), TRUE);
 
       app_info = g_desktop_app_info_new (app_id);
       name = app_info ? g_app_info_get_name (G_APP_INFO (app_info)) : app_id;
@@ -1079,7 +907,7 @@ power_profile_update_info_boxes (CcPowerPanel *self)
       if (g_strcmp0 (held_profile, "power-saver") == 0 &&
           g_strcmp0 (app_id, "org.gnome.SettingsDaemon.Power") == 0)
         {
-          text = g_strdup (_("Low battery: power saver enabled. Previous mode will be restored when battery is sufficiently charged."));
+          text = g_strdup (_("Power saver enabled due to low battery. Previous mode will be restored when battery is charged."));
         }
       else
         {
@@ -1087,11 +915,11 @@ power_profile_update_info_boxes (CcPowerPanel *self)
           {
           case CC_POWER_PROFILE_POWER_SAVER:
             /* translators: "%s" is an application name */
-            text = g_strdup_printf (_("Power Saver mode activated by “%s”."), name);
+            text = g_strdup_printf (_("Power Saver mode activated by “%s”"), name);
             break;
           case CC_POWER_PROFILE_PERFORMANCE:
             /* translators: "%s" is an application name */
-            text = g_strdup_printf (_("Performance mode activated by “%s”."), name);
+            text = g_strdup_printf (_("Performance mode activated by “%s”"), name);
             break;
           default:
             g_assert_not_reached ();
@@ -1099,23 +927,11 @@ power_profile_update_info_boxes (CcPowerPanel *self)
         }
 
       row = cc_power_profile_info_row_new (text);
-      gtk_widget_show (GTK_WIDGET (row));
       if (g_strcmp0 (held_profile, profile) != 0)
         gtk_list_box_insert (GTK_LIST_BOX (self->power_profile_info_listbox), GTK_WIDGET (row), -1);
       else
         gtk_list_box_insert (GTK_LIST_BOX (self->power_profile_info_listbox), GTK_WIDGET (row), next_insert);
     }
-}
-
-static void
-power_profiles_row_activated_cb (GtkListBox    *box,
-                                 GtkListBoxRow *box_row,
-                                 gpointer       user_data)
-{
-  if (!gtk_widget_is_sensitive (GTK_WIDGET (box_row)))
-    return;
-
-  cc_power_profile_row_set_active (CC_POWER_PROFILE_ROW(box_row), TRUE);
 }
 
 static gint
@@ -1284,7 +1100,7 @@ setup_power_profiles (CcPowerPanel *self)
       return;
     }
 
-  gtk_widget_show (GTK_WIDGET (self->power_profile_section));
+  gtk_widget_set_visible (GTK_WIDGET (self->power_profile_section), TRUE);
 
   props = g_variant_get_child_value (variant, 0);
   performance_degraded = variant_lookup_string (props, "PerformanceDegraded");
@@ -1314,14 +1130,17 @@ setup_power_profiles (CcPowerPanel *self)
                name, variant_lookup_string (profile_variant, "Driver"));
 
       profile = cc_power_profile_from_str (name);
-      row = cc_power_profile_row_new (cc_power_profile_from_str (name));
+
+      /* FIXME: We don't know what to do with unknown profiles */
+      if (profile == CC_POWER_PROFILE_UNKNOWN)
+        continue;
+
+      row = cc_power_profile_row_new (profile);
       g_signal_connect_object (G_OBJECT (row), "button-toggled",
                                G_CALLBACK (power_profile_button_toggled_cb), self,
                                0);
       self->power_profiles_row[profile] = row;
-      gtk_widget_show (GTK_WIDGET (row));
       gtk_list_box_append (self->power_profile_listbox, GTK_WIDGET (row));
-      gtk_size_group_add_widget (self->row_sizegroup, GTK_WIDGET (row));
 
       /* Connect radio button to group */
       button = cc_power_profile_row_get_radio_button (row);
@@ -1343,6 +1162,29 @@ setup_power_profiles (CcPowerPanel *self)
 }
 
 static void
+switch_to_single_page_layout (CcPowerPanel *self)
+{
+  /* Move all power saving sections before the general one */
+  adw_preferences_page_remove (self->power_saving_page, self->power_saving_group);
+  adw_preferences_page_remove (self->power_saving_page, self->blank_screen_group);
+  adw_preferences_page_remove (self->power_saving_page, self->suspend_on_battery_group);
+  adw_preferences_page_remove (self->power_saving_page, self->suspend_on_ac_group);
+
+  adw_preferences_page_remove (self->general_page, self->general_section);
+  adw_preferences_page_add (self->general_page, self->power_saving_group);
+  adw_preferences_page_add (self->general_page, self->blank_screen_group);
+  adw_preferences_page_add (self->general_page, self->suspend_on_battery_group);
+  adw_preferences_page_add (self->general_page, self->suspend_on_ac_group);
+  adw_preferences_page_add (self->general_page, self->general_section);
+
+  /* Reset title and hide view switcher by hiding stack page */
+  gtk_stack_set_visible_child_name (self->title_stack, "title");
+  adw_view_stack_page_set_visible (self->power_saving_stack_page, FALSE);
+
+  ensure_power_saving_title (self);
+}
+
+static void
 setup_general_section (CcPowerPanel *self)
 {
   gboolean can_suspend, can_hibernate, show_section = FALSE;
@@ -1355,35 +1197,32 @@ setup_general_section (CcPowerPanel *self)
       g_strcmp0 (self->chassis_type, "tablet") != 0 &&
       g_strcmp0 (self->chassis_type, "handset") != 0)
     {
-      gtk_widget_show (GTK_WIDGET (self->power_button_row));
+      gtk_widget_set_visible (GTK_WIDGET (self->power_button_row), TRUE);
 
-      g_signal_handlers_block_by_func (self->power_button_row,
-                                       power_button_row_changed_cb,
-                                       self);
       populate_power_button_row (self->power_button_row,
                                  can_suspend,
                                  can_hibernate);
-      set_value_for_combo_row (self->power_button_row,
-                               g_settings_get_enum (self->gsd_settings, "power-button-action"));
-      g_signal_handlers_unblock_by_func (self->power_button_row,
-                                         power_button_row_changed_cb,
-                                         self);
+
+      cc_number_row_bind_settings (self->power_button_row, self->gsd_settings, "power-button-action");
 
       show_section = TRUE;
     }
 
   if (self->has_batteries)
     {
-      gtk_widget_show (GTK_WIDGET (self->battery_percentage_row));
+      gtk_widget_set_visible (GTK_WIDGET (self->battery_percentage_row), TRUE);
 
       g_settings_bind (self->interface_settings, "show-battery-percentage",
-                       self->battery_percentage_switch, "active",
+                       self->battery_percentage_row, "active",
                        G_SETTINGS_BIND_DEFAULT);
 
       show_section = TRUE;
     }
 
   gtk_widget_set_visible (GTK_WIDGET (self->general_section), show_section);
+
+  if (!self->has_batteries)
+    switch_to_single_page_layout (self);
 }
 
 static gint
@@ -1415,14 +1254,10 @@ cc_power_panel_dispose (GObject *object)
 {
   CcPowerPanel *self = CC_POWER_PANEL (object);
 
-  g_signal_handlers_disconnect_by_func (self->blank_screen_row, blank_screen_row_changed_cb, self);
-  g_signal_handlers_disconnect_by_func (self->power_button_row, power_button_row_changed_cb, self);
-
   g_clear_pointer (&self->chassis_type, g_free);
   g_clear_object (&self->gsd_settings);
   g_clear_object (&self->session_settings);
   g_clear_object (&self->interface_settings);
-  g_clear_pointer ((GtkWindow **) &self->automatic_suspend_dialog, gtk_window_destroy);
   g_clear_pointer (&self->devices, g_ptr_array_unref);
   g_clear_object (&self->up_client);
   g_clear_object (&self->iio_proxy);
@@ -1447,61 +1282,67 @@ cc_power_panel_class_init (CcPowerPanelClass *klass)
 
   gtk_widget_class_set_template_from_resource (widget_class, "/org/gnome/control-center/power/cc-power-panel.ui");
 
+  g_type_ensure (CC_TYPE_NUMBER_ROW);
+
   gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, als_row);
-  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, als_switch);
-  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, automatic_suspend_dialog);
-  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, automatic_suspend_label);
-  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, automatic_suspend_row);
+  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, battery_charging_section);
   gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, battery_listbox);
   gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, battery_percentage_row);
-  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, battery_percentage_switch);
-  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, battery_row_sizegroup);
   gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, battery_section);
-  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, blank_screen_row);
+  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, blank_screen_delay_row);
+  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, blank_screen_group);
+  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, blank_screen_switch_row);
   gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, device_listbox);
   gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, device_section);
   gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, dim_screen_row);
-  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, dim_screen_switch);
+  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, general_page);
   gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, general_section);
-  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, level_sizegroup);
+  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, title_stack);
+  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, maximize_charge_radio);
+  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, preserve_battery_radio);
   gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, power_button_row);
   gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, power_profile_listbox);
   gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, power_profile_info_listbox);
   gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, power_profile_section);
   gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, power_saver_low_battery_row);
-  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, power_saver_low_battery_switch);
-  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, row_sizegroup);
-  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, suspend_on_battery_delay_combo);
-  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, suspend_on_battery_delay_label);
-  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, suspend_on_battery_label);
-  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, suspend_on_battery_switch);
-  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, suspend_on_ac_delay_combo);
-  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, suspend_on_ac_label);
-  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, suspend_on_ac_switch);
+  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, power_saving_group);
+  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, power_saving_page);
+  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, power_saving_stack_page);
+  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, suspend_on_battery_delay_row);
+  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, suspend_on_battery_switch_row);
+  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, suspend_on_battery_group);
+  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, suspend_on_ac_delay_row);
+  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, suspend_on_ac_switch_row);
+  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, suspend_on_ac_group);
 
-  gtk_widget_class_bind_template_callback (widget_class, als_switch_changed_cb);
-  gtk_widget_class_bind_template_callback (widget_class, automatic_suspend_label_mnemonic_activate_cb);
-  gtk_widget_class_bind_template_callback (widget_class, blank_screen_row_changed_cb);
-  gtk_widget_class_bind_template_callback (widget_class, keynav_failed_cb);
-  gtk_widget_class_bind_template_callback (widget_class, power_button_row_changed_cb);
-  gtk_widget_class_bind_template_callback (widget_class, power_profiles_row_activated_cb);
-  gtk_widget_class_bind_template_callback (widget_class, automatic_suspend_row_activated_cb);
+  gtk_widget_class_bind_template_callback (widget_class, als_row_changed_cb);
+  gtk_widget_class_bind_template_callback (widget_class, blank_screen_switch_cb);
+  gtk_widget_class_bind_template_callback (widget_class, battery_health_radio_changed_cb);
+  gtk_widget_class_bind_template_callback (widget_class, cc_util_keynav_propagate_vertical);
+  gtk_widget_class_bind_template_callback (widget_class, power_saving_group_visibility_cb);
 }
 
 static void
 cc_power_panel_init (CcPowerPanel *self)
 {
   guint i;
+  g_autoptr(GtkCssProvider) provider = NULL;
 
   g_resources_register (cc_power_get_resource ());
 
   gtk_widget_init_template (GTK_WIDGET (self));
-  load_custom_css (self, "/org/gnome/control-center/power/battery-levels.css");
-  load_custom_css (self, "/org/gnome/control-center/power/power-profiles.css");
 
-  self->chassis_type = get_chassis_type (cc_panel_get_cancellable (CC_PANEL (self)));
+  provider = gtk_css_provider_new ();
+  gtk_css_provider_load_from_resource (provider, "/org/gnome/control-center/power/power.css");
+  gtk_style_context_add_provider_for_display (gdk_display_get_default (),
+                                              GTK_STYLE_PROVIDER (provider),
+                                              GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+
+  self->chassis_type = cc_hostname_get_chassis_type (cc_hostname_get_default ());
 
   self->up_client = up_client_new ();
+  self->devices = up_client_get_devices2 (self->up_client);
+  self->has_batteries = devices_have_batteries (self->devices);
 
   self->gsd_settings = g_settings_new ("org.gnome.settings-daemon.plugins.power");
   self->session_settings = g_settings_new ("org.gnome.desktop.session");
@@ -1520,7 +1361,7 @@ cc_power_panel_init (CcPowerPanel *self)
 
   setup_power_saving (self);
   g_settings_bind (self->gsd_settings, "power-saver-profile-on-low-battery",
-                   self->power_saver_low_battery_switch, "active",
+                   self->power_saver_low_battery_row, "active",
                    G_SETTINGS_BIND_DEFAULT);
 
   setup_general_section (self);
@@ -1529,7 +1370,6 @@ cc_power_panel_init (CcPowerPanel *self)
   g_signal_connect_object (self->up_client, "device-added", G_CALLBACK (up_client_device_added), self, G_CONNECT_SWAPPED);
   g_signal_connect_object (self->up_client, "device-removed", G_CALLBACK (up_client_device_removed), self, G_CONNECT_SWAPPED);
 
-  self->devices = up_client_get_devices2 (self->up_client);
   for (i = 0; self->devices != NULL && i < self->devices->len; i++) {
     UpDevice *device = g_ptr_array_index (self->devices, i);
     g_signal_connect_object (G_OBJECT (device), "notify",

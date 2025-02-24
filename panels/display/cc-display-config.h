@@ -76,6 +76,17 @@ typedef enum _CcDisplayMonitorPrivacy
   CC_DISPLAY_MONITOR_PRIVACY_LOCKED = 1 << 2,
 } CcDisplayMonitorPrivacy;
 
+typedef enum _CcDisplayModeRefreshRateMode
+{
+  MODE_REFRESH_RATE_MODE_FIXED,
+  MODE_REFRESH_RATE_MODE_VARIABLE,
+} CcDisplayModeRefreshRateMode;
+
+typedef enum _CcDisplayColorMode
+{
+  CC_DISPLAY_COLOR_MODE_DEFAULT = 0,
+  CC_DISPLAY_COLOR_MODE_BT2100 = 1,
+} CcDisplayColorMode;
 
 #define CC_TYPE_DISPLAY_MODE (cc_display_mode_get_type ())
 G_DECLARE_DERIVABLE_TYPE (CcDisplayMode, cc_display_mode,
@@ -89,6 +100,7 @@ struct _CcDisplayModeClass
   void          (*get_resolution)       (CcDisplayMode *self, int *w, int *h);
   GArray*       (*get_supported_scales) (CcDisplayMode *self);
   double        (*get_preferred_scale)  (CcDisplayMode *self);
+  CcDisplayModeRefreshRateMode (*get_refresh_rate_mode) (CcDisplayMode *self);
   gboolean      (*is_interlaced)        (CcDisplayMode *self);
   gboolean      (*is_preferred)         (CcDisplayMode *self);
   int           (*get_freq)             (CcDisplayMode *self);
@@ -107,6 +119,9 @@ struct _CcDisplayMonitorClass
   guint32           (*get_id)                 (CcDisplayMonitor  *self);
   const char*       (*get_display_name)       (CcDisplayMonitor  *self);
   const char*       (*get_connector_name)     (CcDisplayMonitor  *self);
+  const char*       (*get_vendor_name)        (CcDisplayMonitor  *self);
+  const char*       (*get_product_name)       (CcDisplayMonitor  *self);
+  const char*       (*get_product_serial)     (CcDisplayMonitor  *self);
   gboolean          (*is_builtin)             (CcDisplayMonitor  *self);
   gboolean          (*is_primary)             (CcDisplayMonitor  *self);
   void              (*set_primary)            (CcDisplayMonitor  *self,
@@ -127,6 +142,12 @@ struct _CcDisplayMonitorClass
                                                int               *y,
                                                int               *w,
                                                int               *h);
+  int               (*get_min_freq)           (CcDisplayMonitor  *self);
+  gboolean          (*supports_variable_refresh_rate) (CcDisplayMonitor  *self);
+  GList *           (*get_supported_color_modes) (CcDisplayMonitor *self);
+  CcDisplayColorMode (*get_color_mode)        (CcDisplayMonitor   *self);
+  void              (*set_color_mode)         (CcDisplayMonitor   *self,
+                                               CcDisplayColorMode  color_mode);
   gboolean          (*supports_underscanning) (CcDisplayMonitor  *self);
   gboolean          (*get_underscanning)      (CcDisplayMonitor  *self);
   void              (*set_underscanning)      (CcDisplayMonitor  *self,
@@ -139,6 +160,8 @@ struct _CcDisplayMonitorClass
                                                   CcDisplayMode     *m);
   void              (*set_mode)               (CcDisplayMonitor  *self,
                                                CcDisplayMode     *m);
+  void              (*set_refresh_rate_mode)  (CcDisplayMonitor             *self,
+                                               CcDisplayModeRefreshRateMode  refresh_rate_mode);
   void              (*set_position)           (CcDisplayMonitor  *self,
                                                int                x,
                                                int                y);
@@ -202,11 +225,15 @@ gboolean          cc_display_config_is_scaled_mode_valid    (CcDisplayConfig    
                                                              double              scale);
 gboolean          cc_display_config_get_panel_orientation_managed
                                                             (CcDisplayConfig    *self);
+void              cc_display_config_update_ui_numbers_names (CcDisplayConfig    *self);
 
 const char*       cc_display_monitor_get_display_name       (CcDisplayMonitor   *monitor);
 gboolean          cc_display_monitor_is_active              (CcDisplayMonitor   *monitor);
 void              cc_display_monitor_set_active             (CcDisplayMonitor   *monitor,
                                                              gboolean            active);
+const char *      cc_display_monitor_get_vendor_name        (CcDisplayMonitor   *monitor);
+const char *      cc_display_monitor_get_product_name       (CcDisplayMonitor   *monitor);
+const char *      cc_display_monitor_get_product_serial     (CcDisplayMonitor   *monitor);
 const char*       cc_display_monitor_get_connector_name     (CcDisplayMonitor   *monitor);
 CcDisplayRotation cc_display_monitor_get_rotation           (CcDisplayMonitor   *monitor);
 void              cc_display_monitor_set_rotation           (CcDisplayMonitor   *monitor,
@@ -222,6 +249,13 @@ void              cc_display_monitor_set_primary            (CcDisplayMonitor  *
                                                              gboolean           primary);
 guint32           cc_display_monitor_get_id                 (CcDisplayMonitor  *monitor);
 
+gboolean          cc_display_monitor_supports_variable_refresh_rate (CcDisplayMonitor *self);
+GList *           cc_display_monitor_get_supported_color_modes (CcDisplayMonitor *monitor);
+gboolean          cc_display_monitor_supports_color_mode    (CcDisplayMonitor   *monitor,
+                                                             CcDisplayColorMode  color_mode);
+CcDisplayColorMode cc_display_monitor_get_color_mode        (CcDisplayMonitor   *monitor);
+void              cc_display_monitor_set_color_mode         (CcDisplayMonitor   *monitor,
+                                                             CcDisplayColorMode  color_mode);
 gboolean          cc_display_monitor_supports_underscanning (CcDisplayMonitor  *monitor);
 gboolean          cc_display_monitor_get_underscanning      (CcDisplayMonitor  *monitor);
 void              cc_display_monitor_set_underscanning      (CcDisplayMonitor  *monitor,
@@ -235,6 +269,7 @@ void              cc_display_monitor_get_geometry           (CcDisplayMonitor  *
                                                              int               *y,
                                                              int               *width,
                                                              int               *height);
+int               cc_display_monitor_get_min_freq           (CcDisplayMonitor  *monitor);
 GList*            cc_display_monitor_get_modes              (CcDisplayMonitor  *monitor);
 CcDisplayMode*    cc_display_monitor_get_preferred_mode     (CcDisplayMonitor  *monitor);
 double            cc_display_monitor_get_scale              (CcDisplayMonitor  *monitor);
@@ -245,6 +280,8 @@ void              cc_display_monitor_set_compatible_clone_mode (CcDisplayMonitor
                                                                 CcDisplayMode     *mode);
 void              cc_display_monitor_set_mode               (CcDisplayMonitor  *monitor,
                                                              CcDisplayMode     *mode);
+void              cc_display_monitor_set_refresh_rate_mode  (CcDisplayMonitor             *self,
+                                                             CcDisplayModeRefreshRateMode  refresh_rate_mode);
 void              cc_display_monitor_set_position           (CcDisplayMonitor  *monitor,
                                                              int                x,
                                                              int                y);
@@ -264,6 +301,7 @@ void              cc_display_mode_get_resolution            (CcDisplayMode     *
                                                              int               *height);
 GArray*           cc_display_mode_get_supported_scales      (CcDisplayMode     *self);
 double            cc_display_mode_get_preferred_scale       (CcDisplayMode     *self);
+CcDisplayModeRefreshRateMode cc_display_mode_get_refresh_rate_mode (CcDisplayMode *mode);
 gboolean          cc_display_mode_is_interlaced             (CcDisplayMode     *mode);
 gboolean          cc_display_mode_is_preferred              (CcDisplayMode     *mode);
 int               cc_display_mode_get_freq                  (CcDisplayMode     *mode);

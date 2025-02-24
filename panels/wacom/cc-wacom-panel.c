@@ -26,7 +26,7 @@
 #include <glib/gi18n-lib.h>
 
 #include "shell/cc-application.h"
-#include "shell/cc-debug.h"
+#include "shell/cc-log.h"
 #include "cc-wacom-panel.h"
 #include "cc-wacom-page.h"
 #include "cc-wacom-ekr-page.h"
@@ -40,37 +40,38 @@
 #include <gdk/wayland/gdkwayland.h>
 #endif
 
-#define EKR_VENDOR "056a"
-#define EKR_PRODUCT "0331"
+#define POLL_MS 300
 
 struct _CcWacomPanel
 {
-	CcPanel           parent_instance;
+	CcPanel                 parent_instance;
 
-	GtkWidget        *test_popover;
-	GtkWidget        *test_draw_area;
-	GtkWidget        *test_button;
-	GtkWidget        *scrollable;
-	GtkWidget        *tablets;
-	GtkWidget        *styli;
-	GtkWidget        *initial_state_stack;
-	GtkWidget        *panel_view;
-	GtkWidget        *panel_empty_state;
-	GHashTable       *devices; /* key=GsdDevice, value=CcWacomDevice */
-	GHashTable       *pages; /* key=CcWacomDevice, value=GtkWidget */
-	GHashTable       *stylus_pages; /* key=CcWacomTool, value=GtkWidget */
-	guint             mock_stylus_id;
+	GtkWidget              *test_popover;
+	GtkWidget              *test_draw_area;
+	GtkWidget              *test_button;
+	GtkWidget              *scrollable;
+	GtkWidget              *tablets;
+	GtkWidget              *styli;
+	GtkWidget              *initial_state_stack;
+	GtkWidget              *panel_view;
+	GtkWidget              *panel_empty_state;
+	GHashTable             *devices; /* key=GsdDevice, value=CcWacomDevice */
+	GHashTable             *pages; /* key=CcWacomDevice, value=GtkWidget */
+	GHashTable             *stylus_pages; /* key=CcWacomTool, value=CcWacomStylusPage */
+	guint                   mock_stylus_id;
 
-	CcTabletToolMap  *tablet_tool_map;
+	CcTabletToolMap        *tablet_tool_map;
 
-	GtkAdjustment    *vadjustment;
-	GtkGesture       *stylus_gesture;
+	GtkAdjustment          *vadjustment;
+	GtkGesture             *stylus_gesture;
 
-	GtkWidget        *highlighted_widget;
+	GtkWidget              *highlighted_widget;
+	CcWacomStylusPage      *highlighted_stylus_page;
+	guint                   highlight_timeout_id;
 
 	/* DBus */
-	GDBusProxy    *proxy;
-	GDBusProxy    *input_mapping_proxy;
+	GDBusProxy             *proxy;
+	GDBusProxy             *input_mapping_proxy;
 };
 
 CC_PANEL_REGISTER (CcWacomPanel, cc_wacom_panel)
@@ -145,16 +146,18 @@ lookup_wacom_device (CcWacomPanel *self,
 static void
 highlight_widget (CcWacomPanel *self, GtkWidget *widget)
 {
-	double y;
+	graphene_point_t p;
 
 	if (self->highlighted_widget == widget)
 		return;
 
-	gtk_widget_translate_coordinates (widget,
-					  self->scrollable,
-					  0, 0,
-					  NULL, &y);
-	gtk_adjustment_set_value (self->vadjustment, y);
+	if (!gtk_widget_compute_point (widget,
+                                       self->scrollable,
+                                       &GRAPHENE_POINT_INIT (0, 0),
+                                       &p))
+		return;
+
+	gtk_adjustment_set_value (self->vadjustment, p.y);
 	self->highlighted_widget = widget;
 }
 
@@ -222,6 +225,7 @@ run_operation_from_params (CcWacomPanel *self, GVariant *parameters)
 			} else {
 				g_warning ("Ignoring unrecognized operation '%s'", operation);
 			}
+			G_GNUC_FALLTHROUGH;
 		case 2:
 			update_highlighted_device (self, device_name);
 			break;
@@ -293,6 +297,8 @@ cc_wacom_panel_dispose (GObject *object)
 	g_clear_pointer (&self->pages, g_hash_table_unref);
 	g_clear_pointer (&self->stylus_pages, g_hash_table_unref);
 	g_clear_handle_id (&self->mock_stylus_id, g_source_remove);
+	g_clear_handle_id (&self->highlight_timeout_id, g_source_remove);
+	g_clear_object (&self->highlighted_stylus_page);
 
 	G_OBJECT_CLASS (cc_wacom_panel_parent_class)->dispose (object);
 }
@@ -303,7 +309,7 @@ check_remove_stylus_pages (CcWacomPanel *self)
 	GHashTableIter iter;
 	CcWacomDevice *device;
 	CcWacomTool *tool;
-	GtkWidget *page;
+	CcWacomStylusPage *page;
 	GList *tools;
 	g_autoptr(GList) total = NULL;
 
@@ -322,9 +328,15 @@ check_remove_stylus_pages (CcWacomPanel *self)
 		if (g_list_find (total, tool))
 			continue;
 
-		gtk_box_remove (GTK_BOX (self->styli), page);
+		if (page == self->highlighted_stylus_page) {
+			g_clear_object (&self->highlighted_stylus_page);
+			g_clear_handle_id (&self->highlight_timeout_id, g_source_remove);
+		}
+
+		gtk_box_remove (GTK_BOX (self->styli), GTK_WIDGET (page));
 		g_hash_table_iter_remove (&iter);
 	}
+
 }
 
 static gboolean
@@ -336,7 +348,7 @@ add_stylus (CcWacomPanel *self,
 	if (g_hash_table_lookup (self->stylus_pages, tool))
 		return FALSE;
 
-	page = cc_wacom_stylus_page_new (tool);
+	page = cc_wacom_stylus_page_new (self, tool);
 	gtk_box_append (GTK_BOX (self->styli), page);
 	g_hash_table_insert (self->stylus_pages, tool, page);
 
@@ -367,17 +379,40 @@ update_initial_state (CcWacomPanel *self)
 }
 
 static void
-update_highlighted_stylus (CcWacomPanel *panel,
-			   CcWacomTool  *stylus)
+on_stylus_timeout (gpointer data)
 {
-	GtkWidget *widget;
+	CcWacomPanel *panel = CC_WACOM_PANEL (data);
 
-	widget = g_hash_table_lookup (panel->stylus_pages, stylus);
-	highlight_widget (panel, widget);
+	cc_wacom_stylus_page_set_highlight (panel->highlighted_stylus_page, FALSE);
+	g_clear_object (&panel->highlighted_stylus_page);
+	panel->highlight_timeout_id = 0;
 }
 
 static void
-update_current_tool (CcWacomPanel  *panel,
+update_highlighted_stylus (CcWacomPanel *self,
+			   CcWacomTool  *stylus_to_highlight)
+{
+	GHashTableIter iter;
+	CcWacomTool *stylus;
+	CcWacomStylusPage *page;
+
+	g_hash_table_iter_init (&iter, self->stylus_pages);
+	while (g_hash_table_iter_next (&iter, (gpointer *)&stylus, (gpointer *)&page)) {
+		gboolean highlight = stylus == stylus_to_highlight;
+		cc_wacom_stylus_page_set_highlight (page, highlight);
+		if (highlight) {
+			highlight_widget (self, GTK_WIDGET (page));
+			g_clear_object (&self->highlighted_stylus_page);
+			g_clear_handle_id (&self->highlight_timeout_id, g_source_remove);
+			self->highlight_timeout_id = g_timeout_add_once (POLL_MS, on_stylus_timeout, self);
+			self->highlighted_stylus_page = g_object_ref (page);
+		}
+	}
+
+}
+
+static void
+update_current_tool (CcWacomPanel  *self,
 		     GdkDevice     *device,
 		     GdkDeviceTool *tool)
 {
@@ -397,7 +432,7 @@ update_current_tool (CcWacomPanel  *panel,
 	if (!gsd_device)
 		return;
 
-	wacom_device = g_hash_table_lookup (panel->devices, gsd_device);
+	wacom_device = g_hash_table_lookup (self->devices, gsd_device);
 	if (!wacom_device)
 		return;
 
@@ -411,7 +446,7 @@ update_current_tool (CcWacomPanel  *panel,
 	if (serial == 1)
 		serial = 0;
 
-	stylus = cc_tablet_tool_map_lookup_tool (panel->tablet_tool_map,
+	stylus = cc_tablet_tool_map_lookup_tool (self->tablet_tool_map,
 						 wacom_device, serial);
 
 	if (!stylus) {
@@ -435,39 +470,39 @@ update_current_tool (CcWacomPanel  *panel,
 			return;
         }
 
-	add_stylus (panel, stylus);
+	add_stylus (self, stylus);
 
-	update_highlighted_stylus (panel, stylus);
+	update_highlighted_stylus (self, stylus);
 
-	cc_tablet_tool_map_add_relation (panel->tablet_tool_map,
+	cc_tablet_tool_map_add_relation (self->tablet_tool_map,
 					 wacom_device, stylus);
 }
 
 static void
-on_stylus_proximity_cb (GtkGestureStylus *gesture,
+on_stylus_proximity_cb (CcWacomPanel     *self,
 			double            x,
 			double            y,
-			CcWacomPanel     *panel)
+			GtkGestureStylus *gesture)
 {
 	GdkDevice *device;
 	GdkDeviceTool *tool;
 
 	device = gtk_event_controller_get_current_event_device (GTK_EVENT_CONTROLLER (gesture));
 	tool = gtk_gesture_stylus_get_device_tool (gesture);
-	update_current_tool (panel, device, tool);
+	update_current_tool (self, device, tool);
 }
 
 static gboolean
 show_mock_stylus_cb (gpointer user_data)
 {
-	CcWacomPanel *panel = user_data;
+	CcWacomPanel *self = user_data;
 	GList *device_list;
 	CcWacomDevice *wacom_device;
 	CcWacomTool *stylus;
 
-	panel->mock_stylus_id = 0;
+	self->mock_stylus_id = 0;
 
-	device_list = g_hash_table_get_values (panel->devices);
+	device_list = g_hash_table_get_values (self->devices);
 	if (device_list == NULL) {
 		g_warning ("Could not create fake stylus event because could not find tablet device");
 		return G_SOURCE_REMOVE;
@@ -477,9 +512,9 @@ show_mock_stylus_cb (gpointer user_data)
 	g_list_free (device_list);
 
 	stylus = cc_wacom_tool_new (0, 0, wacom_device);
-	add_stylus (panel, stylus);
-	update_highlighted_stylus (panel, stylus);
-	cc_tablet_tool_map_add_relation (panel->tablet_tool_map,
+	add_stylus (self, stylus);
+	update_highlighted_stylus (self, stylus);
+	cc_tablet_tool_map_add_relation (self->tablet_tool_map,
 					 wacom_device, stylus);
 
 	return G_SOURCE_REMOVE;
@@ -497,8 +532,8 @@ cc_wacom_panel_constructed (GObject *object)
 	shell = cc_panel_get_shell (CC_PANEL (self));
 
 	self->stylus_gesture = gtk_gesture_stylus_new ();
-	g_signal_connect (self->stylus_gesture, "proximity",
-			  G_CALLBACK (on_stylus_proximity_cb), self);
+	g_signal_connect_swapped (self->stylus_gesture, "proximity",
+                                  G_CALLBACK (on_stylus_proximity_cb), self);
 	gtk_widget_add_controller (GTK_WIDGET (shell),
 				   GTK_EVENT_CONTROLLER (self->stylus_gesture));
 
@@ -548,11 +583,11 @@ static void
 add_known_device (CcWacomPanel *self,
 		  GsdDevice    *gsd_device)
 {
-	CcWacomDevice *device;
+	g_autoptr(CcWacomDevice) device = NULL;
 	GsdDeviceType device_type;
 	g_autoptr(GList) tools = NULL;
 	GtkWidget *page;
-	gboolean is_ekr = FALSE;
+	gboolean is_remote = FALSE;
 	GList *l;
 
 	device_type = gsd_device_get_device_type (gsd_device);
@@ -566,25 +601,20 @@ add_known_device (CcWacomPanel *self,
 		return;
 	}
 
-	if ((device_type & GSD_DEVICE_TYPE_PAD) != 0) {
-		const char *vendor, *product;
-
-		gsd_device_get_device_ids (gsd_device, &vendor, &product);
-		is_ekr = (g_strcmp0 (vendor, EKR_VENDOR) == 0 &&
-			  g_strcmp0 (product, EKR_PRODUCT) == 0);
-
-		/* Express key remote is an special case, as it is an
-		 * external pad device, we want to distinctly show it
-		 * in the list. Other pads are mounted on a tablet, which
-		 * get their own entries.
-		 */
-		if (!is_ekr)
-			return;
-	}
-
 	device = cc_wacom_device_new (gsd_device);
 	if (!device)
 		return;
+
+	if ((device_type & GSD_DEVICE_TYPE_PAD) != 0) {
+		/* Remotes like the Wacom ExpressKey Remote are a special case.
+		 * They are external pad devices, we want to distinctly show them
+		 * in the list. Other pads are mounted on a tablet, which
+		 * get their own entries.
+		 */
+		is_remote = cc_wacom_device_is_remote (device);
+		if (!is_remote)
+			return;
+	}
 
 	g_hash_table_insert (self->devices, gsd_device, device);
 
@@ -594,13 +624,13 @@ add_known_device (CcWacomPanel *self,
 		add_stylus (self, l->data);
 	}
 
-	if (is_ekr)
+	if (is_remote)
 		page = cc_wacom_ekr_page_new (self, device);
 	else
 		page = cc_wacom_page_new (self, device);
 
 	gtk_box_append (GTK_BOX (self->tablets), page);
-	g_hash_table_insert (self->pages, device, page);
+	g_hash_table_insert (self->pages, g_steal_pointer (&device), page);
 }
 
 static void

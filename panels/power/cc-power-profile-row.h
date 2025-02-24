@@ -24,20 +24,23 @@
 
 #pragma once
 
+#include <adwaita.h>
 #include <gtk/gtk.h>
 
 G_BEGIN_DECLS
 
 typedef enum
 {
-  CC_POWER_PROFILE_PERFORMANCE = 0,
-  CC_POWER_PROFILE_BALANCED    = 1,
-  CC_POWER_PROFILE_POWER_SAVER = 2,
-  NUM_CC_POWER_PROFILES
+  CC_POWER_PROFILE_PERFORMANCE,
+  CC_POWER_PROFILE_BALANCED,
+  CC_POWER_PROFILE_POWER_SAVER,
+  NUM_CC_POWER_PROFILES,
+  /* The unknown profile is intentionally not counted as a profile. It exists to handle unsupported profiles. */
+  CC_POWER_PROFILE_UNKNOWN
 } CcPowerProfile;
 
 #define CC_TYPE_POWER_PROFILE_ROW (cc_power_profile_row_get_type())
-G_DECLARE_FINAL_TYPE (CcPowerProfileRow, cc_power_profile_row, CC, POWER_PROFILE_ROW, GtkListBoxRow)
+G_DECLARE_FINAL_TYPE (CcPowerProfileRow, cc_power_profile_row, CC, POWER_PROFILE_ROW, AdwActionRow)
 
 CcPowerProfileRow *cc_power_profile_row_new           (CcPowerProfile  power_profile);
 CcPowerProfile cc_power_profile_row_get_profile       (CcPowerProfileRow *row);

@@ -1,5 +1,4 @@
-/* -*- Mode: C; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 8 -*-
- *
+/*
  * Copyright (C) 2018 Canonical Ltd.
  *
  * This program is free software; you can redistribute it and/or
@@ -25,15 +24,16 @@
 
 struct _CcSubwooferSlider
 {
-  GtkBox           parent_instance;
+  GtkWidget      parent_instance;
 
-  GtkAdjustment   *adjustment;
+  GtkWidget     *scale;
+  GtkAdjustment *adjustment;
 
-  GvcChannelMap   *channel_map;
-  guint            volume_changed_handler_id;
+  GvcChannelMap *channel_map;
+  guint          volume_changed_handler_id;
 };
 
-G_DEFINE_TYPE (CcSubwooferSlider, cc_subwoofer_slider, GTK_TYPE_BOX)
+G_DEFINE_TYPE (CcSubwooferSlider, cc_subwoofer_slider, GTK_TYPE_WIDGET)
 
 static void
 changed_cb (CcSubwooferSlider *self)
@@ -68,6 +68,8 @@ cc_subwoofer_slider_dispose (GObject *object)
 {
   CcSubwooferSlider *self = CC_SUBWOOFER_SLIDER (object);
 
+  gtk_widget_dispose_template (GTK_WIDGET (self), CC_TYPE_SUBWOOFER_SLIDER);
+
   g_clear_object (&self->channel_map);
 
   G_OBJECT_CLASS (cc_subwoofer_slider_parent_class)->dispose (object);
@@ -83,9 +85,12 @@ cc_subwoofer_slider_class_init (CcSubwooferSliderClass *klass)
 
   gtk_widget_class_set_template_from_resource (widget_class, "/org/gnome/control-center/sound/cc-subwoofer-slider.ui");
 
+  gtk_widget_class_bind_template_child (widget_class, CcSubwooferSlider, scale);
   gtk_widget_class_bind_template_child (widget_class, CcSubwooferSlider, adjustment);
 
   gtk_widget_class_bind_template_callback (widget_class, changed_cb);
+
+  gtk_widget_class_set_layout_manager_type (widget_class, GTK_TYPE_BIN_LAYOUT);
 }
 
 void
@@ -106,7 +111,8 @@ cc_subwoofer_slider_set_mixer_control (CcSubwooferSlider *self,
 
   vol_max_norm = gvc_mixer_control_get_vol_max_norm (mixer_control);
   gtk_adjustment_set_upper (self->adjustment, vol_max_norm);
-  gtk_adjustment_set_page_increment (self->adjustment, vol_max_norm / 100.0);
+  gtk_adjustment_set_page_increment (self->adjustment, vol_max_norm / 10.0);
+  gtk_adjustment_set_step_increment (self->adjustment, vol_max_norm / 100.0);
 }
 
 void

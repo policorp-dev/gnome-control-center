@@ -1,5 +1,4 @@
-/* -*- Mode: C; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 8 -*-
- *
+/*
  * Copyright (C) 2018 Canonical Ltd.
  *
  * This program is free software; you can redistribute it and/or
@@ -26,17 +25,16 @@ struct _CcDeviceComboBox
   GtkListStore    *device_model;
 
   GvcMixerControl *mixer_control;
-  guint            added_handler_id;
-  guint            removed_handler_id;
-  guint            active_update_handler_id;
   gboolean         is_output;
 };
 
 G_DEFINE_TYPE (CcDeviceComboBox, cc_device_combo_box, GTK_TYPE_COMBO_BOX)
 
-static void
-device_added_cb (CcDeviceComboBox *self,
-                 guint             id)
+static gboolean get_iter (CcDeviceComboBox *self, guint id, GtkTreeIter *iter);
+
+void
+cc_device_combo_box_device_added (CcDeviceComboBox *self,
+                                  guint             id)
 {
   GvcMixerUIDevice *device = NULL;
   g_autofree gchar *label = NULL;
@@ -66,7 +64,9 @@ device_added_cb (CcDeviceComboBox *self,
   if (gvc_mixer_ui_device_get_icon_name (device) != NULL)
     icon_name = g_strdup_printf ("%s-symbolic", gvc_mixer_ui_device_get_icon_name (device));
 
-  gtk_list_store_append (self->device_model, &iter);
+  if (!get_iter (self, id, &iter))
+    gtk_list_store_append (self->device_model, &iter);
+
   gtk_list_store_set (self->device_model, &iter,
                       0, label,
                       1, icon_name,
@@ -94,9 +94,9 @@ get_iter (CcDeviceComboBox *self,
   return FALSE;
 }
 
-static void
-device_removed_cb (CcDeviceComboBox *self,
-                   guint             id)
+void
+cc_device_combo_box_device_removed (CcDeviceComboBox *self,
+                                    guint             id)
 {
   GtkTreeIter iter;
 
@@ -104,14 +104,16 @@ device_removed_cb (CcDeviceComboBox *self,
     gtk_list_store_remove (self->device_model, &iter);
 }
 
-static void
-active_device_update_cb (CcDeviceComboBox *self,
-                         guint             id)
+void
+cc_device_combo_box_active_device_changed (CcDeviceComboBox *self,
+                                           guint             id)
 {
   GtkTreeIter iter;
 
   if (get_iter (self, id, &iter))
     gtk_combo_box_set_active_iter (GTK_COMBO_BOX (self), &iter);
+  else
+    gtk_combo_box_set_active_iter (GTK_COMBO_BOX (self), NULL);
 }
 
 static void
@@ -150,47 +152,12 @@ cc_device_combo_box_set_mixer_control (CcDeviceComboBox *self,
                                        GvcMixerControl  *mixer_control,
                                        gboolean          is_output)
 {
-  const gchar *added_signal, *removed_signal, *active_update_signal;
   g_return_if_fail (CC_IS_DEVICE_COMBO_BOX (self));
 
-  if (self->mixer_control != NULL)
-    {
-      g_signal_handler_disconnect (self->mixer_control, self->added_handler_id);
-      self->added_handler_id = 0;
-      g_signal_handler_disconnect (self->mixer_control, self->removed_handler_id);
-      self->removed_handler_id = 0;
-      g_signal_handler_disconnect (self->mixer_control, self->active_update_handler_id);
-      self->active_update_handler_id = 0;
-    }
   g_clear_object (&self->mixer_control);
 
   self->mixer_control = g_object_ref (mixer_control);
   self->is_output = is_output;
-  if (is_output)
-    {
-      added_signal = "output-added";
-      removed_signal = "output-removed";
-      active_update_signal = "active-output-update";
-    }
-  else
-    {
-      added_signal = "input-added";
-      removed_signal = "input-removed";
-      active_update_signal = "active-input-update";
-    }
-
-  self->added_handler_id = g_signal_connect_object (self->mixer_control,
-                                                    added_signal,
-                                                    G_CALLBACK (device_added_cb),
-                                                    self, G_CONNECT_SWAPPED);
-  self->removed_handler_id = g_signal_connect_object (self->mixer_control,
-                                                      removed_signal,
-                                                      G_CALLBACK (device_removed_cb),
-                                                      self, G_CONNECT_SWAPPED);
-  self->active_update_handler_id = g_signal_connect_object (self->mixer_control,
-                                                            active_update_signal,
-                                                            G_CALLBACK (active_device_update_cb),
-                                                            self, G_CONNECT_SWAPPED);
 }
 
 GvcMixerUIDevice *

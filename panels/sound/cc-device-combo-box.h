@@ -1,5 +1,4 @@
-/* -*- Mode: C; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 8 -*-
- *
+/*
  * Copyright (C) 2018 Canonical Ltd.
  *
  * This program is free software; you can redistribute it and/or
@@ -32,5 +31,14 @@ void                   cc_device_combo_box_set_mixer_control (CcDeviceComboBox *
                                                               gboolean          is_output);
 
 GvcMixerUIDevice      *cc_device_combo_box_get_device        (CcDeviceComboBox *combo_box);
+
+void cc_device_combo_box_device_added (CcDeviceComboBox *self,
+                                       guint             id);
+
+void cc_device_combo_box_device_removed (CcDeviceComboBox *self,
+                                         guint             id);
+
+void cc_device_combo_box_active_device_changed (CcDeviceComboBox *self,
+                                                guint             id);
 
 G_END_DECLS

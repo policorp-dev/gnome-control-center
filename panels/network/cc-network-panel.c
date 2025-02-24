@@ -20,7 +20,6 @@
  */
 
 #include <config.h>
-#include <glib/gi18n.h>
 #include <stdlib.h>
 
 #include "shell/cc-object-storage.h"
@@ -30,11 +29,12 @@
 
 #include <NetworkManager.h>
 
+#include "cc-list-row.h"
+#include "cc-net-proxy-page.h"
 #include "net-device-bluetooth.h"
 #include "net-device-ethernet.h"
 #include "net-device-mobile.h"
 #include "net-device-wifi.h"
-#include "net-proxy.h"
 #include "net-vpn.h"
 
 #include "panel-common.h"
@@ -65,13 +65,13 @@ struct _CcNetworkPanel
         gboolean          updating_device;
 
         /* widgets */
+        AdwViewStack     *stack;
         GtkWidget        *box_bluetooth;
-        GtkWidget        *box_proxy;
         GtkWidget        *box_vpn;
         GtkWidget        *box_wired;
         GtkWidget        *container_bluetooth;
-        GtkWidget        *empty_listbox;
-        GtkWidget        *vpn_stack;
+        GtkWidget        *proxy_row;
+        GtkWidget        *save_button;
 
         /* wireless dialog stuff */
         CmdlineOperation  arg_operation;
@@ -86,6 +86,7 @@ enum {
 };
 
 static void handle_argv (CcNetworkPanel *self);
+static void device_managed_cb (CcNetworkPanel *self, GParamSpec *pspec, NMDevice *device);
 
 CC_PANEL_REGISTER (CcNetworkPanel, cc_network_panel)
 
@@ -131,7 +132,8 @@ verify_argv (CcNetworkPanel *self,
 		if (self->arg_device == NULL) {
 			g_warning ("Operation %s requires an object path", args[0]);
 		        return FALSE;
-                }
+		}
+		G_GNUC_FALLTHROUGH;
 	default:
 		return TRUE;
 	}
@@ -226,7 +228,7 @@ cc_network_panel_finalize (GObject *object)
 }
 
 static const char *
-cc_network_panel_get_help_uri (CcPanel *self)
+cc_network_panel_get_help_uri (CcPanel *panel)
 {
 	return "help:gnome-help/net";
 }
@@ -352,13 +354,6 @@ handle_argv (CcNetworkPanel *self)
 }
 
 static void
-update_vpn_section (CcNetworkPanel *self)
-{
-        gtk_stack_set_visible_child (GTK_STACK (self->vpn_stack),
-                                     self->vpns->len == 0 ? self->empty_listbox : self->box_vpn);
-}
-
-static void
 update_bluetooth_section (CcNetworkPanel *self)
 {
         gtk_widget_set_visible (self->container_bluetooth, self->bluetooth_devices->len > 0);
@@ -475,10 +470,10 @@ panel_remove_device (CcNetworkPanel *self, NMDevice *device)
         g_ptr_array_remove (self->mobile_devices, net_device);
         g_hash_table_remove (self->nm_device_to_device, device);
 
-        gtk_box_remove (GTK_BOX (gtk_widget_get_parent (net_device)), net_device);
-
-        /* update vpn widgets */
-        update_vpn_section (self);
+        if (nm_device_get_device_type (device) == NM_DEVICE_TYPE_BT)
+                gtk_list_box_remove (GTK_LIST_BOX (self->box_bluetooth), net_device);
+        else
+                gtk_box_remove (GTK_BOX (gtk_widget_get_parent (net_device)), net_device);
 
         /* update device_bluetooth widgets */
         update_bluetooth_section (self);
@@ -506,6 +501,10 @@ active_connections_changed (CcNetworkPanel *self)
                 devices = nm_active_connection_get_devices (connection);
                 for (j = 0; devices && j < devices->len; j++)
                         g_debug ("           %s", nm_device_get_udi (g_ptr_array_index (devices, j)));
+
+                if (nm_is_wireguard_connection (connection))
+                        g_debug ("           WireGuard connection: %s", nm_active_connection_get_id(connection));
+
                 if (NM_IS_VPN_CONNECTION (connection))
                         g_debug ("           VPN base connection: %s", nm_active_connection_get_specific_object_path (connection));
 
@@ -579,6 +578,18 @@ out:
         handle_argv (self);
 }
 
+static gint
+sort_vpns_func (GtkListBoxRow *a,
+                GtkListBoxRow *b,
+                gpointer user_data)
+{
+        NetVpn *vpn_a = NET_VPN (a);
+        NetVpn *vpn_b = NET_VPN (b);
+
+        return g_utf8_collate (nm_connection_get_id (net_vpn_get_connection (vpn_a)),
+                               nm_connection_get_id (net_vpn_get_connection (vpn_b)));
+}
+
 static void
 panel_add_vpn_device (CcNetworkPanel *self, NMConnection *connection)
 {
@@ -597,22 +608,18 @@ panel_add_vpn_device (CcNetworkPanel *self, NMConnection *connection)
 
         /* store in the devices array */
         g_ptr_array_add (self->vpns, net_vpn);
-
-        /* update vpn widgets */
-        update_vpn_section (self);
 }
 
 static void
 add_connection (CcNetworkPanel *self, NMConnection *connection)
 {
         NMSettingConnection *s_con;
-        const gchar *type, *iface;
+        const gchar *type;
 
         s_con = NM_SETTING_CONNECTION (nm_connection_get_setting (connection,
                                                                   NM_TYPE_SETTING_CONNECTION));
         type = nm_setting_connection_get_connection_type (s_con);
-        iface = nm_connection_get_interface_name (connection);
-        if (g_strcmp0 (type, "vpn") != 0 && iface == NULL)
+        if (g_strcmp0 (type, "vpn") != 0 && g_strcmp0 (type, "wireguard") != 0)
                 return;
 
         /* Don't add the libvirtd bridge to the UI */
@@ -622,8 +629,7 @@ add_connection (CcNetworkPanel *self, NMConnection *connection)
         g_debug ("add %s/%s remote connection: %s",
                  type, g_type_name_from_instance ((GTypeInstance*)connection),
                  nm_connection_get_path (connection));
-        if (!iface)
-                panel_add_vpn_device (self, connection);
+        panel_add_vpn_device (self, connection);
 }
 
 static void
@@ -636,7 +642,6 @@ client_connection_removed_cb (CcNetworkPanel *self, NMConnection *connection)
                 if (net_vpn_get_connection (vpn) == connection) {
                         g_ptr_array_remove (self->vpns, vpn);
                         gtk_list_box_remove (GTK_LIST_BOX (self->box_vpn), GTK_WIDGET (vpn));
-                        update_vpn_section (self);
                         return;
                 }
         }
@@ -649,38 +654,17 @@ panel_check_network_manager_version (CcNetworkPanel *self)
 
         /* parse running version */
         version = nm_client_get_version (self->client);
+
         if (version == NULL) {
-                GtkWidget *box;
-                GtkWidget *label;
-                g_autofree gchar *markup = NULL;
-
-                box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 20);
-                gtk_box_set_homogeneous (GTK_BOX (box), TRUE);
-                gtk_widget_set_vexpand (box, TRUE);
-                adw_bin_set_child (ADW_BIN (self), box);
-
-                label = gtk_label_new (_("Oops, something has gone wrong. Please contact your software vendor."));
-                gtk_widget_set_vexpand (label, TRUE);
-                gtk_label_set_wrap (GTK_LABEL (label), TRUE);
-                gtk_widget_set_valign (label, GTK_ALIGN_END);
-                gtk_box_append (GTK_BOX (box), label);
-
-                markup = g_strdup_printf ("<small><tt>%s</tt></small>",
-                                          _("NetworkManager needs to be running."));
-                label = gtk_label_new (NULL);
-                gtk_widget_set_vexpand (label, TRUE);
-                gtk_label_set_markup (GTK_LABEL (label), markup);
-                gtk_label_set_wrap (GTK_LABEL (label), TRUE);
-                gtk_widget_set_valign (label, GTK_ALIGN_START);
-                gtk_box_append (GTK_BOX (box), label);
+                adw_view_stack_set_visible_child_name (ADW_VIEW_STACK (self->stack), "nm-error-page");
         } else {
+                adw_view_stack_set_visible_child_name (ADW_VIEW_STACK (self->stack), "network-page");
                 manager_running (self);
         }
 }
 
 static void
-create_connection_cb (GtkWidget      *button,
-                      CcNetworkPanel *self)
+create_connection_cb (CcNetworkPanel *self)
 {
         NetConnectionEditor *editor;
 
@@ -721,15 +705,17 @@ cc_network_panel_class_init (CcNetworkPanelClass *klass)
 
         gtk_widget_class_set_template_from_resource (widget_class, "/org/gnome/control-center/network/cc-network-panel.ui");
 
+        gtk_widget_class_bind_template_child (widget_class, CcNetworkPanel, stack);
         gtk_widget_class_bind_template_child (widget_class, CcNetworkPanel, box_bluetooth);
-        gtk_widget_class_bind_template_child (widget_class, CcNetworkPanel, box_proxy);
         gtk_widget_class_bind_template_child (widget_class, CcNetworkPanel, box_vpn);
         gtk_widget_class_bind_template_child (widget_class, CcNetworkPanel, box_wired);
         gtk_widget_class_bind_template_child (widget_class, CcNetworkPanel, container_bluetooth);
-        gtk_widget_class_bind_template_child (widget_class, CcNetworkPanel, empty_listbox);
-        gtk_widget_class_bind_template_child (widget_class, CcNetworkPanel, vpn_stack);
+        gtk_widget_class_bind_template_child (widget_class, CcNetworkPanel, proxy_row);
 
         gtk_widget_class_bind_template_callback (widget_class, create_connection_cb);
+
+        g_type_ensure (CC_TYPE_LIST_ROW);
+        g_type_ensure (CC_TYPE_NET_PROXY_PAGE);
 }
 
 static void
@@ -738,7 +724,6 @@ cc_network_panel_init (CcNetworkPanel *self)
         g_autoptr(GDBusConnection) system_bus = NULL;
         g_autoptr(GError) error = NULL;
         const GPtrArray *connections;
-        NetProxy *proxy;
         guint i;
 
         g_resources_register (cc_network_get_resource ());
@@ -751,9 +736,7 @@ cc_network_panel_init (CcNetworkPanel *self)
         self->vpns = g_ptr_array_new ();
         self->nm_device_to_device = g_hash_table_new (g_direct_hash, g_direct_equal);
 
-        /* add the virtual proxy device */
-        proxy = net_proxy_new ();
-        gtk_box_append (GTK_BOX (self->box_proxy), GTK_WIDGET (proxy));
+        gtk_list_box_set_sort_func (GTK_LIST_BOX (self->box_vpn), sort_vpns_func, NULL, NULL);
 
         /* Create and store a NMClient instance if it doesn't exist yet */
         if (!cc_object_storage_has_object (CC_OBJECT_NMCLIENT)) {

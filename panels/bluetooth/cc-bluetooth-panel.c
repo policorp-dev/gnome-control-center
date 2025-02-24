@@ -34,12 +34,8 @@
 struct _CcBluetoothPanel {
 	CcPanel                  parent_instance;
 
-	AdwStatusPage           *airplane_page;
-	AdwStatusPage           *disabled_page;
 	GtkSwitch               *enable_switch;
 	GtkBox                  *header_box;
-	AdwStatusPage           *hw_airplane_page;
-	AdwStatusPage           *no_devices_page;
 	BluetoothSettingsWidget *settings_widget;
 	GtkStack                *stack;
 
@@ -80,25 +76,29 @@ airplane_mode_changed_cb (GObject *source_object,
 {
 	g_autoptr(GVariant) ret = NULL;
 	g_autoptr(GError) error = NULL;
-	gboolean state = GPOINTER_TO_UINT (user_data);
 
 	if (!g_dbus_proxy_call_finish (G_DBUS_PROXY (source_object),
 				       res, &error)) {
-		if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+		if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+			CcBluetoothPanel *self = CC_BLUETOOTH_PANEL (user_data);
+			gboolean state = gtk_switch_get_active (self->enable_switch);
 			g_warning ("Failed to change Bluetooth killswitch state to %s: %s",
 				   state ? "on" : "off", error->message);
+		}
 	} else {
-		CcBluetoothPanel *self = user_data;
+		CcBluetoothPanel *self = CC_BLUETOOTH_PANEL (user_data);
+		gboolean state = gtk_switch_get_active (self->enable_switch);
 
 		g_debug ("Changed Bluetooth killswitch state to %s",
 			 state ? "on" : "off");
 
+		gtk_switch_set_state (self->enable_switch, state);
 		if (!bluetooth_settings_widget_get_default_adapter_powered (self->settings_widget))
 			bluetooth_settings_widget_set_default_adapter_powered(self->settings_widget, TRUE);
 	}
 }
 
-static void
+static gboolean
 enable_switch_state_set_cb (CcBluetoothPanel *self, gboolean state)
 {
 	g_debug ("Power switched to %s", state ? "on" : "off");
@@ -110,6 +110,8 @@ enable_switch_state_set_cb (CcBluetoothPanel *self, gboolean state)
 			   -1,
 			   cc_panel_get_cancellable (CC_PANEL (self)),
 			   airplane_mode_changed_cb, self);
+
+	return TRUE;
 }
 
 static void
@@ -117,7 +119,7 @@ adapter_status_changed_cb (CcBluetoothPanel *self)
 {
 	GtkAlign valign;
 	gboolean sensitive, powered;
-	GtkWidget *page;
+	const char *page;
 
 	g_debug ("Updating airplane mode: BluetoothHasAirplaneMode %d, BluetoothHardwareAirplaneMode %d, BluetoothAirplaneMode %d, AirplaneMode %d",
 		 self->has_airplane_mode, self->hardware_airplane_mode, self->bt_airplane_mode, self->airplane_mode);
@@ -128,38 +130,38 @@ adapter_status_changed_cb (CcBluetoothPanel *self)
 		g_debug ("No Bluetooth available");
 		sensitive = FALSE;
 		powered = FALSE;
-		page = GTK_WIDGET (self->no_devices_page);
+		page = "no-devices-page";
 	} else if (self->hardware_airplane_mode) {
 		g_debug ("Bluetooth is Hard blocked");
 		sensitive = FALSE;
 		powered = FALSE;
-		page = GTK_WIDGET (self->hw_airplane_page);
+		page = "hw-airplane-page";
 	} else if (self->airplane_mode) {
 		g_debug ("Airplane mode is on, Wi-Fi and Bluetooth are disabled");
 		sensitive = FALSE;
 		powered = FALSE;
-		page = GTK_WIDGET (self->airplane_page);
+		page = "airplane-page";
 	} else if (self->bt_airplane_mode ||
 		   !bluetooth_settings_widget_get_default_adapter_powered (self->settings_widget)) {
 		g_debug ("Default adapter is unpowered");
 		sensitive = TRUE;
 		powered = FALSE;
-		page = GTK_WIDGET (self->disabled_page);
+		page = "disabled-page";
 	} else {
 		g_debug ("Bluetooth is available and powered");
 		sensitive = TRUE;
 		powered = TRUE;
-		page = GTK_WIDGET (self->settings_widget);
+		page = "bluetooth-page";
 		valign = GTK_ALIGN_FILL;
 	}
 
 	gtk_widget_set_valign (GTK_WIDGET (self->stack), valign);
 	gtk_widget_set_sensitive (GTK_WIDGET (self->header_box), sensitive);
 	g_signal_handlers_block_by_func (self->enable_switch, enable_switch_state_set_cb, self);
-	gtk_switch_set_state (self->enable_switch, powered);
+	gtk_switch_set_active (self->enable_switch, powered);
 	g_signal_handlers_unblock_by_func (self->enable_switch, enable_switch_state_set_cb, self);
 
-	gtk_stack_set_visible_child (self->stack, page);
+	gtk_stack_set_visible_child_name (self->stack, page);
 }
 
 static void
@@ -177,7 +179,6 @@ airplane_mode_changed (CcBluetoothPanel *self)
 	self->bt_airplane_mode = g_variant_get_boolean (bluetooth_airplane_mode);
 
 	bluetooth_hardware_airplane_mode = g_dbus_proxy_get_cached_property (self->rfkill, "BluetoothHardwareAirplaneMode");
-	g_message ("BluetoothHardwareAirplaneMode: %d", self->hardware_airplane_mode);
 	self->hardware_airplane_mode = g_variant_get_boolean (bluetooth_hardware_airplane_mode);
 
 	bluetooth_has_airplane_mode = g_dbus_proxy_get_cached_property (self->rfkill, "BluetoothHasAirplaneMode");
@@ -224,14 +225,12 @@ cc_bluetooth_panel_class_init (CcBluetoothPanelClass *klass)
 
 	panel_class->get_help_uri = cc_bluetooth_panel_get_help_uri;
 
+	g_type_ensure (BLUETOOTH_TYPE_SETTINGS_WIDGET);
+
 	gtk_widget_class_set_template_from_resource (widget_class, "/org/gnome/control-center/bluetooth/cc-bluetooth-panel.ui");
 
-	gtk_widget_class_bind_template_child (widget_class, CcBluetoothPanel, airplane_page);
-	gtk_widget_class_bind_template_child (widget_class, CcBluetoothPanel, disabled_page);
 	gtk_widget_class_bind_template_child (widget_class, CcBluetoothPanel, enable_switch);
 	gtk_widget_class_bind_template_child (widget_class, CcBluetoothPanel, header_box);
-	gtk_widget_class_bind_template_child (widget_class, CcBluetoothPanel, no_devices_page);
-	gtk_widget_class_bind_template_child (widget_class, CcBluetoothPanel, hw_airplane_page);
 	gtk_widget_class_bind_template_child (widget_class, CcBluetoothPanel, settings_widget);
 	gtk_widget_class_bind_template_child (widget_class, CcBluetoothPanel, stack);
 
@@ -244,7 +243,6 @@ cc_bluetooth_panel_class_init (CcBluetoothPanelClass *klass)
 static void
 cc_bluetooth_panel_init (CcBluetoothPanel *self)
 {
-	bluetooth_settings_widget_get_type ();
 	g_resources_register (cc_bluetooth_get_resource ());
 
 	gtk_widget_init_template (GTK_WIDGET (self));

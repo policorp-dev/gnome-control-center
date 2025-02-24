@@ -1,53 +1,353 @@
-gnome-control-center (1:43.6-Policorp-1) stable; urgency=medium
+gnome-control-center (1:48~beta-2) unstable; urgency=medium
 
-  * first version in Policorp
+  * Bump minimum gnome-settings-daemon
+  * Increase dh_auto_test multiplier to see if it fixes the riscv64 network test
+  * debhelper 13.24 makes dh_auto_test verbose so remove that part of our patch
 
- -- Edson Juliano Drosdeck <edson@policorp.com.br>  Fri, 29 Nov 2024 10:19:49 -0300
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Tue, 04 Feb 2025 11:26:12 -0500
 
-gnome-control-center (1:43.6-2~deb12u1) bookworm; urgency=medium
+gnome-control-center (1:48~beta-1) unstable; urgency=medium
+
+  * New upstream release
+    - The new Wellbeing panel won't work without GNOME Shell 48 Beta
+  * Bump dependencies
+  * Remove display join mode patch: applied in new release
+  * Remove test multiplier override: applied in new release
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Tue, 04 Feb 2025 10:32:37 -0500
+
+gnome-control-center (1:47.3-1) unstable; urgency=medium
+
+  * New upstream release
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Thu, 09 Jan 2025 08:34:12 -0900
+
+gnome-control-center (1:47.2-4) unstable; urgency=medium
+
+  * Demote malcontent-gui from Depends to Recommends.
+    Thanks to asciiwolf (Closes: #1091092)
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Wed, 08 Jan 2025 07:58:08 -0900
+
+gnome-control-center (1:47.2-3) unstable; urgency=medium
+
+  * Add Recommends: mobile-broadband-provider-info
+    network-manager-applet Recommends this but not nm-connection-editor
+    which we use now instead
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Thu, 19 Dec 2024 15:02:40 -0500
+
+gnome-control-center (1:47.2-2) unstable; urgency=medium
+
+  [ Aurelien Jarno ]
+  * Increase test timeout (Closes: #1089212)
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Mon, 09 Dec 2024 08:49:47 -0500
+
+gnome-control-center (1:47.2-1) unstable; urgency=medium
+
+  * New upstream release
+
+ -- Alessandro Astone <alessandro.astone@canonical.com>  Tue, 03 Dec 2024 12:05:01 +0100
+
+gnome-control-center (1:47.1.1-3) unstable; urgency=medium
+
+  [ ChunAn Wu ]
+  * Can't set join mode from mirror mode (LP: #2084407)
+    d/p/display-snap-Monitors-after-updating-prefer-mode.patch
+
+ -- Sebastien Bacher <seb128@ubuntu.com>  Wed, 13 Nov 2024 10:50:03 +0100
+
+gnome-control-center (1:47.1.1-2) unstable; urgency=medium
 
   * Team upload
-  * Rebuild for bookworm
 
- -- Simon McVittie <smcv@debian.org>  Thu, 15 Jun 2023 11:35:10 +0100
+  [ Jeremy Bícha ]
+  * Add Depends: mutter-common for Multitasking panel (LP: #1875243).
+    It is also needed by Ubuntu's fractional scaling patch.
 
-gnome-control-center (1:43.6-2) unstable; urgency=medium
+  [ Simon McVittie ]
+  * d/control: Recommend nm-connection-editor instead of
+    network-manager-gnome.
+    The package was split in 1.36.0-3 to separate nm-connection-editor
+    (which we use to configure cellular modems and devices of any
+    otherwise-unsupported type) from nm-applet (which we do not use
+    in GNOME). Continue to accept older versions of n-m-gnome as an
+    alternative, to be nice to users of backports and Ubuntu.
+  * Remove version constraints that are obsolete since Debian 11.
+    Thanks: deb-scrub-obsolete
+  * Replace Suggests on transitional package gstreamer1.0-pulseaudio with
+    gstreamer1.0-plugins-good (>= 1.18.0). Thanks: deb-scrub-obsolete
+  * d/copyright: Update location of backward-compatible time zone list
+
+ -- Simon McVittie <smcv@debian.org>  Wed, 06 Nov 2024 12:32:34 +0000
+
+gnome-control-center (1:47.1.1-1) unstable; urgency=medium
+
+  * New upstream release
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Tue, 22 Oct 2024 13:02:27 -0400
+
+gnome-control-center (1:47.1-1) unstable; urgency=medium
+
+  * New upstream release
+    - Generate one background thumbnail at a time to improve usability
+      on systems with limited memory (Closes: #1079580, #1085760)
+  * Bump minimum gsettings-desktop-schemas
+  * Remove 2 patches applied in new release
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Tue, 22 Oct 2024 10:27:04 -0400
+
+gnome-control-center (1:47.0.1-2) unstable; urgency=medium
+
+  * Cherry-pick patch to hide Remote Desktop panel if gnome-remote-desktop
+    isn't available
+  * Demote gnome-remote-desktop from Depends to Recommends
+    (Closes: #1014879, #1079256)
+  * Cherry-pick a Wacom crash fix
+  * Release to unstable
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Fri, 04 Oct 2024 19:46:57 -0400
+
+gnome-control-center (1:47.0.1-1) experimental; urgency=medium
 
   * Team upload
-  * Expand previous changelog entry to include more details of the
-    upstream changes
+  * New upstream release
 
- -- Simon McVittie <smcv@debian.org>  Tue, 13 Jun 2023 09:40:29 +0100
+ -- Alessandro Astone <alessandro.astone@canonical.com>  Mon, 16 Sep 2024 15:39:31 +0200
 
-gnome-control-center (1:43.6-1) unstable; urgency=medium
+gnome-control-center (1:47~rc-1) experimental; urgency=medium
 
-  * New upstream bugfix release 43.5
-    - Populate list of previous WWAN (Mobile Network) connetions more
-      reliably, avoiding creation of duplicate connections in
-      NetworkManager (gnome-control-center#1468 upstream)
-    - Stop listing displays in the reverse of the intended order
-    - Add 32:9 as a well-known aspect ratio
-      (gnome-control-center#2334 upstream)
-    - Fix an assertion failure when activating the Users panel
-      (gnome-control-center#2219 upstream)
-    - Don't access User objects before they are fully loaded
-      (gnome-control-center#2348, #2349 upstream)
-    - Fix an assertion failure when cropping an avatar
-    - Don't allow commas in users' "real name" field, because the GECOS
-      encoding in /etc/passwd cannot represent those
-      (gnome-control-center#888 upstream)
-    - Automatically close user avatar chooser before showing file
-      chooser (gnome-control-center#2315 upstream)
-    - Restore the default cursor when leaving the dialog to crop an
-      avatar (gnome-control-center#2359 upstream)
-    - Fix a crash when cancelling authentication for Thunderbolt
-    - Remove a duplicate property from the "add user" UI
-    - Translation updates: ca, fr, hu
-  * New upstream bugfix release 43.6
-    - Fix a use-after-free crash when editing network connections
-    - Translation updates: ab, hu; add fo
+  [ Jeremy Bícha ]
+  * New upstream release
+  * Move gnome-online-accounts from Recommends to Depends
+  * Move malcontent-gui from Recommends to Depends
 
- -- Jeremy Bícha <jbicha@ubuntu.com>  Mon, 29 May 2023 15:21:14 -0400
+  [ Nathan Pratta Teodosio ]
+  * Add patch to allow unsetting the alternate characters key
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Fri, 06 Sep 2024 09:47:13 -0400
+
+gnome-control-center (1:47~beta-2) experimental; urgency=medium
+
+  * New upstream release
+  * Refresh patches
+  * Bump minimum GTK4, libadwaita, gnome-online-accounts, &
+    gsettings-desktop-schemas
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Mon, 12 Aug 2024 13:05:44 -0400
+
+gnome-control-center (1:46.4-1) unstable; urgency=medium
+
+  * New upstream release
+  * Bump Standards Version to 4.7.0
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Wed, 07 Aug 2024 15:40:09 -0400
+
+gnome-control-center (1:46.3-1) unstable; urgency=medium
+
+  * New upstream release
+  * Drop revert Remote Login patch since gnome-remote-desktop 46 is in Unstable
+  * Depend instead of Recommend gnome-remote-desktop 46. See upstream #2977
+  * Add Depends: heif-gdk-pixbuf, heif-thumbnailer (Closes: #981757)
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Sat, 13 Jul 2024 08:03:59 -0400
+
+gnome-control-center (1:46.1-2) unstable; urgency=medium
+
+  * Add Depends: libjxl-gdk-pixbuf: The default GNOME 46 wallpaper uses JPEG XL
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Wed, 26 Jun 2024 09:56:57 -0400
+
+gnome-control-center (1:46.1-1) unstable; urgency=medium
+
+  * New upstream release
+  * Keep location services features available for now
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Fri, 03 May 2024 14:52:20 -0400
+
+gnome-control-center (1:46.0.1-1) unstable; urgency=medium
+
+  * New upstream release
+  * Bump minimum gnome-online-accounts
+  * Drop 6 patches applied in new release
+  * Add patch to revert adding Remote Login page since it requires
+    gnome-remote-desktop 46
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Mon, 01 Apr 2024 09:30:57 -0400
+
+gnome-control-center (1:46~beta-2) unstable; urgency=medium
+
+  * Drop patch reverting switch to gcr4
+  * Update Build-Depends
+  * Drop obsolete Suggests: pkexec
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Wed, 28 Feb 2024 22:15:57 -0500
+
+gnome-control-center (1:46~beta-1) unstable; urgency=medium
+
+  * New upstream release
+  * Bump minimum gsettings-desktop-schemas to 46~beta
+  * Change gnome-remote-desktop from Depends to Recommends (Closes: #1014879)
+  * Cherry-pick translation update patches
+  * Add patch to keep using gcr version 3 for now
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Tue, 13 Feb 2024 18:35:48 -0500
+
+gnome-control-center (1:46~alpha-2) unstable; urgency=medium
+
+  * Move gnome-remote-desktop from Recommends to Depends (Closes: #1060465)
+  * Update architectures where malcontent is available
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Thu, 11 Jan 2024 18:02:28 -0500
+
+gnome-control-center (1:46~alpha-1) unstable; urgency=medium
+
+  * New upstream release
+    - Allow using Left Ctrl as Compose Key (LP: #1973226)
+  * debian/control: Bump minimum glib to 2.76.6
+  * Build-Depend on libsoup3 and json-glib instead of snapd-glib
+  * Stop using debian/control.in and dh_gnome_clean
+  * Refresh patches
+  * Run wrap-and-sort
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Wed, 10 Jan 2024 15:30:27 -0500
+
+gnome-control-center (1:45.2-1) unstable; urgency=medium
+
+  * New upstream release
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Wed, 13 Dec 2023 16:46:52 -0500
+
+gnome-control-center (1:45.1-1) unstable; urgency=medium
+
+  * New upstream release
+  * Drop patch applied in new release
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Thu, 26 Oct 2023 14:26:44 -0400
+
+gnome-control-center (1:45.0-2) unstable; urgency=medium
+
+  [ Sebastien Bacher ]
+  * debian/patches/gitlab-fix-vpn.patch:
+    - cherry pick an upstream fix for a recent regression in the VPN
+      configuration (LP: #2037011) (Closes: #1053566)
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Fri, 06 Oct 2023 09:13:49 -0400
+
+gnome-control-center (1:45.0-1) unstable; urgency=medium
+
+  * New upstream release
+  * debian/control.in: Build-Depend on tecla
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Fri, 15 Sep 2023 16:19:50 -0400
+
+gnome-control-center (1:45~rc-2) unstable; urgency=medium
+
+  * Drop patch reverting use of Tecla, the new GTK4 keyboard layout viewer
+  * Depend on tecla instead of gkbd-capplet
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Wed, 06 Sep 2023 11:41:09 -0400
+
+gnome-control-center (1:45~rc-1) unstable; urgency=medium
+
+  * New upstream release
+  * Refresh patches
+  * Release to unstable
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Mon, 28 Aug 2023 07:43:46 -0400
+
+gnome-control-center (1:45~beta-1) experimental; urgency=medium
+
+  * New upstream release
+  * debian/control.in: Bump minimum GTK4 and libadwaita
+  * Drop snapd-glib-2 patch: applied in new release
+  * Add patch to avoid using Tecla because it isn't ready yet
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Tue, 15 Aug 2023 15:10:39 -0400
+
+gnome-control-center (1:44.3-3) unstable; urgency=medium
+
+  * d/control.in: Reduce fwupd from Depends to Recommends.
+    It should be installed by default, but isn't strictly required, and not
+    all systems have any devices with firmware supported by fwupd.
+    (Closes: #1042781)
+  * d/clean: Clean up tests/shared/__pycache__/ (Closes: #1045061)
+
+ -- Simon McVittie <smcv@debian.org>  Mon, 14 Aug 2023 14:30:43 +0100
+
+gnome-control-center (1:44.3-2) unstable; urgency=medium
+
+  * Release to unstable
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Thu, 27 Jul 2023 14:16:03 +0300
+
+gnome-control-center (1:44.3-1) experimental; urgency=medium
+
+  * Team upload
+  * New upstream release 44.3
+
+ -- Jarred Wilson <jarred.wilson@canonical.com>  Wed, 05 Jul 2023 17:14:06 -0400
+
+gnome-control-center (1:44.2-2) experimental; urgency=medium
+
+  [ Michael Biebl ]
+  * Remove deprecated polkit pkla file
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Wed, 21 Jun 2023 19:58:28 -0400
+
+gnome-control-center (1:44.2-1) experimental; urgency=medium
+
+  * New upstream release
+    - Various small accessibility fixes.
+      (e.g. https://gitlab.gnome.org/GNOME/gnome-control-center/-/issues/2457)
+    - Fixes in Gtk template usage that causes crashes on some systems.
+    - Appearance:
+      + Clear dconf when resetting to defaults.
+    - Mouse:
+      + Hide entire "Touchpad" row when touchpad cannot be disabled
+        (https://gitlab.gnome.org/GNOME/gnome-control-center/-/issues/1649)
+    - Network:
+      + Fix racy radio buttons in connection editor.
+    - Users:
+      + Remove autologin row tooltip when unlocked.
+        (https://gitlab.gnome.org/GNOME/gnome-control-center/-/issues/2451)
+
+ -- Amin Bandali <bandali@ubuntu.com>  Mon, 29 May 2023 12:22:07 -0400
+
+gnome-control-center (1:44.1-1) experimental; urgency=medium
+
+  * New upstream release
+    - Fix Automatic Date & Time switch getting out of sync (LP: #2012994)
+
+  [ Sebastien Bacher ]
+  * debian/rules: reference to the right dark logo image (LP: #1995092)
+
+ -- Amin Bandali <bandali@ubuntu.com>  Mon, 24 Apr 2023 23:33:27 -0400
+
+gnome-control-center (1:44.0-1) experimental; urgency=medium
+
+  * New upstream release
+  * debian/patches: Refresh indexes
+
+ -- Marco Trevisan (Treviño) <marco@ubuntu.com>  Tue, 21 Mar 2023 01:50:16 +0100
+
+gnome-control-center (1:44~rc-1) experimental; urgency=medium
+
+  * New upstream release
+  * Refresh patches
+
+ -- Jeremy Bicha <jbicha@ubuntu.com>  Wed, 08 Mar 2023 15:13:36 -0500
+
+gnome-control-center (1:44~beta-1) experimental; urgency=medium
+
+  * New upstream release
+  * debian/control.in: Bump minimum glib, gtk4, libnma-gtk4 & libx11
+  * Stop disabling the Firmware Security panel
+  * Refresh patches
+  * Revert branching for bookworm
+
+ -- Jeremy Bicha <jbicha@ubuntu.com>  Wed, 15 Feb 2023 13:35:15 -0500
 
 gnome-control-center (1:43.4.1-1) unstable; urgency=medium
 

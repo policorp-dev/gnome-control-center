@@ -3,33 +3,23 @@ subdir('common')
 panels = [
   'applications',
   'background',
-  'camera',
   'color',
-  'datetime',
-  'default-apps',
-  'diagnostics',
   'display',
-  'firmware-security',
-  'info-overview',
   'keyboard',
-  'location',
-  'microphone',
   'mouse',
   'multitasking',
   'notifications',
   'online-accounts',
   'power',
   'printers',
-  'region',
-  'removable-media',
-  'screen',
+  'privacy',
   'search',
   'sharing',
   'sound',
+  'system',
   'universal-access',
-  'usage',
-  'user-accounts',
- 'wwan',
+  'wellbeing',
+  'wwan',
 ]
 
 if host_is_linux
@@ -39,7 +29,6 @@ endif
 if host_is_linux_not_s390
   panels += [
     'bluetooth',
-    'thunderbolt',
     'wacom'
   ]
 endif
@@ -48,7 +37,7 @@ panels_list = []
 panels_libs = []
 foreach cappletname: panels
   cflags = [
-    '-DG_LOG_DOMAIN="@0@-cc-panel"'.format(cappletname),
+    '-DG_LOG_DOMAIN="cc-@0@-panel"'.format(cappletname),
     '-DPANEL_ID="@0@"'.format(cappletname)
   ]
 

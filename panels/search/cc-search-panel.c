@@ -18,10 +18,12 @@
  * Author: Cosimo Cecchi <cosimoc@gnome.org>
  */
 
+#include "cc-list-row.h"
 #include "cc-search-panel.h"
 #include "cc-search-panel-row.h"
-#include "cc-search-locations-dialog.h"
+#include "cc-search-locations-page.h"
 #include "cc-search-resources.h"
+#include "cc-ui-util.h"
 
 #include <gio/gdesktopappinfo.h>
 #include <glib/gi18n.h>
@@ -31,7 +33,7 @@ struct _CcSearchPanel
   CcPanel           parent_instance;
 
   GtkWidget        *list_box;
-  GtkSwitch        *main_switch;
+  AdwSwitchRow     *app_search_row;
   GtkWidget        *search_group;
   GtkWidget        *settings_row;
   CcSearchPanelRow *selected_row;
@@ -39,27 +41,13 @@ struct _CcSearchPanel
   GSettings        *search_settings;
   GHashTable       *sort_order;
 
-  CcSearchLocationsDialog  *locations_dialog;
+  CcSearchLocationsPage *locations_page;
 };
 
 CC_PANEL_REGISTER (CcSearchPanel, cc_search_panel)
 
 #define SHELL_PROVIDER_GROUP "Shell Search Provider"
-
-static gboolean
-keynav_failed_cb (CcSearchPanel *self, GtkDirectionType direction, GtkWidget *list)
-{
-  GtkWidget *toplevel = GTK_WIDGET (gtk_widget_get_root (GTK_WIDGET (self)));
-
-  if (!toplevel)
-    return FALSE;
-
-  if (direction != GTK_DIR_UP && direction != GTK_DIR_DOWN)
-    return FALSE;
-
-  return gtk_widget_child_focus (toplevel, direction == GTK_DIR_UP ?
-                                 GTK_DIR_TAB_BACKWARD : GTK_DIR_TAB_FORWARD);
-}
+#define SEARCH_LOCATIONS_PAGE_PARAM "locations"
 
 static gint
 list_sort_func (gconstpointer a,
@@ -153,16 +141,6 @@ search_panel_propagate_sort_order (CcSearchPanel *self)
   g_ptr_array_add (sort_order, NULL);
   g_settings_set_strv (self->search_settings, "sort-order",
                        (const gchar **) sort_order->pdata);
-}
-
-static void
-search_panel_set_no_providers (CcSearchPanel *self)
-{
-  /* center the list box in the scrolled window */
-  gtk_widget_set_valign (self->list_box, GTK_ALIGN_CENTER);
-
-  gtk_list_box_append (GTK_LIST_BOX (self->list_box),
-                       gtk_label_new (_("No applications found")));
 }
 
 static void
@@ -282,22 +260,6 @@ row_moved_cb (CcSearchPanel    *self,
     search_panel_move_selected (self, down);
 }
 
-static void
-settings_row_activated (GtkWidget *widget,
-                        gpointer   user_data)
-{
-  CcSearchPanel *self = user_data;
-
-  if (self->locations_dialog == NULL)
-    {
-      self->locations_dialog = cc_search_locations_dialog_new (self);
-      g_object_add_weak_pointer (G_OBJECT (self->locations_dialog),
-                                 (gpointer *) &self->locations_dialog);
-    }
-
-  gtk_window_present (GTK_WINDOW (self->locations_dialog));
-}
-
 static GVariant *
 switch_settings_mapping_set_generic (const GValue *value,
                                      const GVariantType *expected_type,
@@ -403,17 +365,36 @@ switch_settings_mapping_get_default_disabled (GValue *value,
 }
 
 static void
+search_panel_update_enabled_move_actions (CcSearchPanel *self)
+{
+  GtkWidget *child;
+
+  for (child = gtk_widget_get_first_child (GTK_WIDGET (self->list_box));
+       child;
+       child = gtk_widget_get_next_sibling (child))
+    {
+      GtkWidget *next_child;
+      gint row_idx;
+
+      if (!CC_IS_SEARCH_PANEL_ROW (child))
+        continue;
+
+      next_child = gtk_widget_get_next_sibling (GTK_WIDGET (child));
+      if (!CC_IS_SEARCH_PANEL_ROW (next_child))
+        continue;
+
+      row_idx = gtk_list_box_row_get_index (GTK_LIST_BOX_ROW (child));
+      gtk_widget_action_set_enabled (GTK_WIDGET (child), "row.move-up", row_idx != 0);
+      gtk_widget_action_set_enabled (GTK_WIDGET (child), "row.move-down", GTK_LIST_BOX_ROW (next_child) != NULL);
+    }
+}
+
+static void
 search_panel_add_one_app_info (CcSearchPanel *self,
                                GAppInfo *app_info,
                                gboolean default_enabled)
 {
   CcSearchPanelRow *row;
-
-  /* gnome-control-center is special cased in the shell,
-     and is not configurable */
-  if (g_strcmp0 (g_app_info_get_id (app_info),
-                 "gnome-control-center.desktop") == 0)
-    return;
 
   /* reset valignment of the list box */
   gtk_widget_set_valign (self->list_box, GTK_ALIGN_FILL);
@@ -512,12 +493,6 @@ search_providers_discover_ready (GObject *source,
   if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
     return;
 
-  if (providers == NULL)
-    {
-      search_panel_set_no_providers (self);
-      return;
-    }
-
   for (l = providers; l != NULL; l = l->next)
     {
       g_autoptr(GFile) provider = l->data;
@@ -528,6 +503,8 @@ search_providers_discover_ready (GObject *source,
    * all the providers in the list.
    */
   search_panel_propagate_sort_order (self);
+
+  search_panel_update_enabled_move_actions (self);
 }
 
 static GList *
@@ -612,6 +589,7 @@ populate_search_providers (CcSearchPanel *self)
   g_task_run_in_thread (task, search_providers_discover_thread);
 }
 
+
 static void
 cc_search_panel_finalize (GObject *object)
 {
@@ -620,9 +598,6 @@ cc_search_panel_finalize (GObject *object)
   g_clear_object (&self->search_settings);
   g_hash_table_destroy (self->sort_order);
 
-  if (self->locations_dialog)
-    gtk_window_destroy (GTK_WINDOW (self->locations_dialog));
-
   G_OBJECT_CLASS (cc_search_panel_parent_class)->finalize (object);
 }
 
@@ -630,23 +605,27 @@ static void
 cc_search_panel_init (CcSearchPanel *self)
 {
   g_resources_register (cc_search_get_resource ());
+  gboolean search_locations_available = FALSE;
 
   gtk_widget_init_template (GTK_WIDGET (self));
 
   gtk_list_box_set_sort_func (GTK_LIST_BOX (self->list_box),
                               (GtkListBoxSortFunc)list_sort_func, self, NULL);
 
-  gtk_widget_set_sensitive (self->settings_row, cc_search_locations_dialog_is_available ());
+  search_locations_available = cc_search_locations_page_is_available ();
+  gtk_widget_set_sensitive (self->settings_row, search_locations_available);
+  if (search_locations_available)
+    cc_panel_add_static_subpage (CC_PANEL (self), SEARCH_LOCATIONS_PAGE_PARAM, CC_TYPE_SEARCH_LOCATIONS_PAGE);
 
   self->search_settings = g_settings_new ("org.gnome.desktop.search-providers");
   g_settings_bind (self->search_settings,
                    "disable-external",
-                   self->main_switch,
+                   self->app_search_row,
                    "active",
                    G_SETTINGS_BIND_DEFAULT |
                    G_SETTINGS_BIND_INVERT_BOOLEAN);
 
-  g_object_bind_property (self->main_switch,
+  g_object_bind_property (self->app_search_row,
                           "active",
                           self->search_group,
                           "sensitive",
@@ -670,14 +649,15 @@ cc_search_panel_class_init (CcSearchPanelClass *klass)
 
   oclass->finalize = cc_search_panel_finalize;
 
+  g_type_ensure (CC_TYPE_LIST_ROW);
+
   gtk_widget_class_set_template_from_resource (widget_class,
                                                "/org/gnome/control-center/search/cc-search-panel.ui");
 
   gtk_widget_class_bind_template_child (widget_class, CcSearchPanel, list_box);
-  gtk_widget_class_bind_template_child (widget_class, CcSearchPanel, main_switch);
+  gtk_widget_class_bind_template_child (widget_class, CcSearchPanel, app_search_row);
   gtk_widget_class_bind_template_child (widget_class, CcSearchPanel, search_group);
   gtk_widget_class_bind_template_child (widget_class, CcSearchPanel, settings_row);
 
-  gtk_widget_class_bind_template_callback (widget_class, settings_row_activated);
-  gtk_widget_class_bind_template_callback (widget_class, keynav_failed_cb);
+  gtk_widget_class_bind_template_callback (widget_class, cc_util_keynav_propagate_vertical);
 }
