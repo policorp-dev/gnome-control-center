@@ -1,15 +1,8 @@
-gnome-control-center (1:48.Policorp.1-1) stable; urgency=medium
+gnome-control-center (1:48.Policorp-3) stable; urgency=medium
 
-  * Added pt_BR transtalation Patch
+  * Updated in Policorp
 
- -- Edson Juliano Drosdeck <edson@policorp.com.br>  Fri, 14 Mar 2025 09:19:06 -0300
-
-gnome-control-center (1:48~rc.1-1) unstable; urgency=medium
-
-  * New upstream release
-  * Bump minimum gnome-settings-daemon
-
- -- Jeremy Bícha <jbicha@ubuntu.com>  Thu, 13 Mar 2025 10:00:55 -0400
+ -- Edson Juliano Drosdeck <edson@policorp.com.br>  Tue, 18 Mar 2025 12:28:17 +0000
 
 gnome-control-center (1:48~beta-2) unstable; urgency=medium
 
