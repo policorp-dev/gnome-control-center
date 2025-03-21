@@ -54,6 +54,38 @@ msgstr ""
 "X-DL-Domain: po\n"
 "X-DL-State: Translating\n"
 
+#: panel/wellbeing/cc-wellbeing-panel.ui:82
+msgid "E_nable"
+msgstr "H_abilitar"
+
+#: panels/wellbeing/cc-wellbeing-panel.ui:40
+msgid "Enable recording to view screen usage history"
+msgstr "Habilitar gravação para visualizar o histórico de uso da tela"
+
+#: panels/wellbeing/cc-wellbeing-panel.ui:76
+msgid "Screen Time Recording Disabled"
+msgstr "Gravação de Tempo de Tela Desabilitada"
+
+#: panels/wellbeing/cc-wellbeing-panel.ui:40
+msgid "Disabling screen time recording stops screen time data from being saved. This data is never shared outside this device."
+msgstr "Desabilitar a gravação do tempo de tela impede que os dados do tempo de tela sejam salvos. Esses dados nunca são compartilhados fora deste dispositivo."
+
+#: panels/wellbeing/cc-wellbeing-panel.ui:49
+msgid "_Disable Screen Time"
+msgstr "_Desativar tempo de tela"
+
+#: panels/wellbeing/cc-wellbeing-panel.ui:112
+msgid "Daily _Limit"
+msgstr "Limite _Diário"
+
+#: panels/wellbeing/cc-wellbeing-panel.ui:119
+msgid "Black and white screen for screen limits"
+msgstr "Tela preta e branca para limites de tela"
+
+#: panels/wellbeing/cc-wellbeing-panel.ui:105
+msgid "_Screen Time Limit"
+msgstr "_Limite de tempo de tela"
+
 #: panels/applications/cc-applications-panel.c:850
 msgid "System Bus"
 msgstr "Barramento do sistema"
@@ -9528,8 +9560,9 @@ msgid "Reminders to move around"
 msgstr "Lembretes para se movimentar"
 
 #: panels/wellbeing/cc-wellbeing-panel.ui:72
-msgid "Movement Break S_chedule"
-msgstr "_Agendamento de pausas para movimento"
+#: panels/wellbeing/cc-wellbeing-panel.ui:145
+msgid "Movement _Break Schedule"
+msgstr "Agendamento de _pausas para movimento"
 
 #: panels/wellbeing/cc-wellbeing-panel.ui:78
 msgid "S_ounds"
