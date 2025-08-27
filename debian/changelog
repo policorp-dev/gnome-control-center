@@ -1,3 +1,9 @@
+gnome-control-center (1:48.Policorp-6) stable; urgency=medium
+
+  * Add fix para resolucao 1600 1200
+
+ -- Edson Juliano Drosdeck <edson@policorp.com.br>  Wed, 27 Aug 2025 15:35:03 -0400
+
 gnome-control-center (1:48.Policorp-5) stable; urgency=medium
 
   * Removed privacy panel
