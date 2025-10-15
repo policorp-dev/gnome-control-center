@@ -51,3 +51,15 @@ Index: gnome-control-center/panels/display/cc-display-settings.c
            if (w != width || h != height)
              continue;
  
+@@ -570,6 +598,11 @@ cc_display_settings_rebuild_ui (CcDispla
+       CcDisplayMode *mode = CC_DISPLAY_MODE (item->data);
+ 
+       cc_display_mode_get_resolution (mode, &w, &h);
++	  if (is_board_name_vjfe69b() && w == 1600 && h == 1200)
++	  {
++		  g_debug("The board name is VJFE69B in rebuild.");
++		  continue;
++	  }
+ 
+       /* Find the appropriate insertion point. */
+       for (ins = 0; ins < g_list_model_get_n_items (G_LIST_MODEL (self->resolution_list)); ins++)
