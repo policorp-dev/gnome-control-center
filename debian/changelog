@@ -1,3 +1,11 @@
+gnome-control-center (1:48.Policorp.3-3) stable; urgency=medium
+
+  * Add versão 48.3-3 para Policorp
+    - 0001-fix-resolution-1600-1200.patch
+    - POLICORP-remove-privacy-desktop.patch
+
+ -- Lucas Salles <lucas.salles@policorp.com.br>  Thu, 22 Jan 2026 08:48:33 -0400
+
 gnome-control-center (1:48.3-3) unstable; urgency=medium
 
   * Release to unstable
@@ -99,6 +107,30 @@ gnome-control-center (1:48~rc.1-1) unstable; urgency=medium
   * Bump minimum gnome-settings-daemon
 
  -- Jeremy Bícha <jbicha@ubuntu.com>  Thu, 13 Mar 2025 10:00:55 -0400
+
+gnome-control-center (1:48.Policorp-6) stable; urgency=medium
+
+  * Add fix para resolucao 1600 1200
+
+ -- Edson Juliano Drosdeck <edson@policorp.com.br>  Wed, 27 Aug 2025 15:35:03 -0400
+
+gnome-control-center (1:48.Policorp-5) stable; urgency=medium
+
+  * Removed privacy panel
+
+ -- Edson Juliano Drosdeck <edson@policorp.com.br>  Tue, 26 Aug 2025 11:22:59 +0000
+
+gnome-control-center (1:48.Policorp-4) stable; urgency=medium
+
+  * Add pt-br translation and patch fix-resolution-1600-1200.patch
+
+ -- Edson Juliano Drosdeck <edson@policorp.com.br>  Tue, 18 Mar 2025 12:28:14 -0400
+
+gnome-control-center (1:48.Policorp-3) stable; urgency=medium
+
+  * Updated in Policorp
+
+ -- Edson Juliano Drosdeck <edson@policorp.com.br>  Tue, 18 Mar 2025 12:28:17 +0000
 
 gnome-control-center (1:48~beta-2) unstable; urgency=medium
 
