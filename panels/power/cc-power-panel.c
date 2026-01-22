@@ -71,6 +71,7 @@ struct _CcPowerPanel
   CcNumberRow       *suspend_on_ac_delay_row;
   AdwSwitchRow      *suspend_on_ac_switch_row;
   AdwPreferencesGroup *suspend_on_ac_group;
+  AdwPreferencesGroup *suspend_notice_group;
 
   GSettings     *gsd_settings;
   GSettings     *session_settings;
@@ -513,6 +514,17 @@ get_sleep_type (GValue   *value,
   g_value_set_boolean (value, enabled);
 
   return TRUE;
+}
+
+static void
+update_suspend_notice_visibility (CcPowerPanel *self)
+{
+  gboolean suspend = adw_switch_row_get_active (self->suspend_on_ac_switch_row);
+  if (self->has_batteries) {
+    suspend = suspend && adw_switch_row_get_active (self->suspend_on_battery_switch_row);
+  }
+
+  gtk_widget_set_visible (GTK_WIDGET (self->suspend_notice_group), !suspend);
 }
 
 static GVariant *
@@ -1026,12 +1038,12 @@ power_profile_button_toggled_cb (CcPowerProfileRow *row,
     }
 
   g_dbus_connection_call (connection,
-                          "net.hadess.PowerProfiles",
-                          "/net/hadess/PowerProfiles",
+                          "org.freedesktop.UPower.PowerProfiles",
+                          "/org/freedesktop/UPower/PowerProfiles",
                           "org.freedesktop.DBus.Properties",
                           "Set",
                           g_variant_new ("(ssv)",
-                                         "net.hadess.PowerProfiles",
+                                         "org.freedesktop.UPower.PowerProfiles",
                                          "ActiveProfile",
                                          g_variant_new_string (cc_power_profile_to_str (profile))),
                           NULL,
@@ -1057,9 +1069,9 @@ setup_power_profiles (CcPowerPanel *self)
 
   self->power_profiles_proxy = cc_object_storage_create_dbus_proxy_sync (G_BUS_TYPE_SYSTEM,
                                                                          G_DBUS_PROXY_FLAGS_NONE,
-                                                                         "net.hadess.PowerProfiles",
-                                                                         "/net/hadess/PowerProfiles",
-                                                                         "net.hadess.PowerProfiles",
+                                                                         "org.freedesktop.UPower.PowerProfiles",
+                                                                         "/org/freedesktop/UPower/PowerProfiles",
+                                                                         "org.freedesktop.UPower.PowerProfiles",
                                                                          NULL,
                                                                          &error);
 
@@ -1080,12 +1092,12 @@ setup_power_profiles (CcPowerPanel *self)
     }
 
   variant = g_dbus_connection_call_sync (connection,
-                                         "net.hadess.PowerProfiles",
-                                         "/net/hadess/PowerProfiles",
+                                         "org.freedesktop.UPower.PowerProfiles",
+                                         "/org/freedesktop/UPower/PowerProfiles",
                                          "org.freedesktop.DBus.Properties",
                                          "GetAll",
                                          g_variant_new ("(s)",
-                                                        "net.hadess.PowerProfiles"),
+                                                        "org.freedesktop.UPower.PowerProfiles"),
                                          NULL,
                                          G_DBUS_CALL_FLAGS_NONE,
                                          -1,
@@ -1169,12 +1181,14 @@ switch_to_single_page_layout (CcPowerPanel *self)
   adw_preferences_page_remove (self->power_saving_page, self->blank_screen_group);
   adw_preferences_page_remove (self->power_saving_page, self->suspend_on_battery_group);
   adw_preferences_page_remove (self->power_saving_page, self->suspend_on_ac_group);
+  adw_preferences_page_remove (self->power_saving_page, self->suspend_notice_group);
 
   adw_preferences_page_remove (self->general_page, self->general_section);
   adw_preferences_page_add (self->general_page, self->power_saving_group);
   adw_preferences_page_add (self->general_page, self->blank_screen_group);
   adw_preferences_page_add (self->general_page, self->suspend_on_battery_group);
   adw_preferences_page_add (self->general_page, self->suspend_on_ac_group);
+  adw_preferences_page_add (self->general_page, self->suspend_notice_group);
   adw_preferences_page_add (self->general_page, self->general_section);
 
   /* Reset title and hide view switcher by hiding stack page */
@@ -1283,6 +1297,7 @@ cc_power_panel_class_init (CcPowerPanelClass *klass)
   gtk_widget_class_set_template_from_resource (widget_class, "/org/gnome/control-center/power/cc-power-panel.ui");
 
   g_type_ensure (CC_TYPE_NUMBER_ROW);
+  g_type_ensure (CC_TYPE_POWER_PROFILE_INFO_ROW);
 
   gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, als_row);
   gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, battery_charging_section);
@@ -1314,12 +1329,14 @@ cc_power_panel_class_init (CcPowerPanelClass *klass)
   gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, suspend_on_ac_delay_row);
   gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, suspend_on_ac_switch_row);
   gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, suspend_on_ac_group);
+  gtk_widget_class_bind_template_child (widget_class, CcPowerPanel, suspend_notice_group);
 
   gtk_widget_class_bind_template_callback (widget_class, als_row_changed_cb);
   gtk_widget_class_bind_template_callback (widget_class, blank_screen_switch_cb);
   gtk_widget_class_bind_template_callback (widget_class, battery_health_radio_changed_cb);
   gtk_widget_class_bind_template_callback (widget_class, cc_util_keynav_propagate_vertical);
   gtk_widget_class_bind_template_callback (widget_class, power_saving_group_visibility_cb);
+  gtk_widget_class_bind_template_callback (widget_class, update_suspend_notice_visibility);
 }
 
 static void
