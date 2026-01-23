@@ -1,3 +1,113 @@
+gnome-control-center (1:48.Policorp.3-3) stable; urgency=medium
+
+  * Add versão 48.3-3 para Policorp
+    - 0001-fix-resolution-1600-1200.patch
+    - POLICORP-remove-privacy-desktop.patch
+
+ -- Lucas Salles <lucas.salles@policorp.com.br>  Thu, 22 Jan 2026 08:48:33 -0400
+
+gnome-control-center (1:48.3-3) unstable; urgency=medium
+
+  * Release to unstable
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Thu, 03 Jul 2025 17:20:23 -0400
+
+gnome-control-center (1:48.3-2) experimental; urgency=medium
+
+  * Add Depends: libgtk-4-media-gstreamer for Mouse panel. See #1054155
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Wed, 02 Jul 2025 10:12:28 -0400
+
+gnome-control-center (1:48.3-1) experimental; urgency=medium
+
+  * New upstream release
+    - Various translation updates
+    - Various accessibility fixes
+    - Fix use-after-free in CcPermissionInfobar
+    - About: Properly close System Details dialog supressing dispose warning
+    - Colors: Remote extra line below the device name
+    - Global Shortcuts: Discard request from invalid app ID
+    - Wacom: Plug stylus motion backlog array leak
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Sat, 28 Jun 2025 15:58:20 -0400
+
+gnome-control-center (1:48.2-2) unstable; urgency=medium
+
+  * Team upload
+  * Summarize upstream changes in previous changelog entry
+  * Upload to unstable
+
+ -- Simon McVittie <smcv@debian.org>  Wed, 11 Jun 2025 11:20:52 +0100
+
+gnome-control-center (1:48.2-1) experimental; urgency=medium
+
+  * New upstream bugfix release
+    - Fix panel crashes that can occur if a type referenced by the UI
+      resource was not registered yet
+      (gnome-control-center!3126 upstream)
+    - Fix a crash due to use-after-free in the notifications page by
+      clearing a signal handler during object destruction
+      (gnome-control-center#3455 upstream)
+    - Use an EFF-supplied word list to generate random passwords
+      (for example for System -> Remote Desktop) instead of
+      /usr/share/dict, which in particular avoids generating passwords
+      that contain offensive or easily-confused words
+      (gnome-control-center#3445 upstream)
+    - Log a warning instead of crashing or emitting a blank image
+      if we cannot create a renderer while cropping a user's avatar
+      (gnome-control-center#3402, #3405 upstream)
+    - Wrap panel labels at 40 characters to ensure the list of panels
+      leaves enough horizontal space for window content in locales where
+      a panel has a long name, for example "Privacy and Security" translated
+      to "Конфиденциальность и безопасность" in ru_RU
+      (gnome-control-cetner#3400 upstream)
+    - Use motion history to get smoother lines when testing a Wacom tablet
+      (gnome-control-center!3140 upstream)
+    - Match the leaf icon that GNOME Shell uses for the Power Saver mode,
+      instead of having a different and worse-looking leaf icon
+      (gnome-control-center#3446 upstream)
+    - On multi-GPU desktop systems, describe non-Nvidia GPUs correctly
+      even if we cannot switch to them via DRI_PRIME
+      (gnome-control-center#3375 upstream, LP: #2037076)
+    - In the applications panel, hide the empty "Required Permissions"
+      section if there would be nothing shown there
+      (gnome-control-center!3144 upstream)
+    - In the application global shortcuts dialog, show the app name in
+      bold, making it easier to see and more consistent with other pages
+      (gnome-control-center!3058 upstream)
+    - Apply rounded borders to illustrations such as mouse wheel scroll
+      direction, hot corners and active screen edges
+      (gnome-control-center!3085 upstream)
+    - Translation updates
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Fri, 06 Jun 2025 14:37:54 -0400
+
+gnome-control-center (1:48.1-2) unstable; urgency=medium
+
+  [ James Addison ]
+  * Remove unused Depends: apg (Closes: #1104260)
+
+ -- Matthias Geiger <werdahias@debian.org>  Sat, 03 May 2025 13:41:18 +0200
+
+gnome-control-center (1:48.1-1) unstable; urgency=medium
+
+  * New upstream release
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Thu, 17 Apr 2025 14:57:12 -0400
+
+gnome-control-center (1:48.0-1) unstable; urgency=medium
+
+  * New upstream release
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Mon, 17 Mar 2025 16:20:22 -0400
+
+gnome-control-center (1:48~rc.1-1) unstable; urgency=medium
+
+  * New upstream release
+  * Bump minimum gnome-settings-daemon
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Thu, 13 Mar 2025 10:00:55 -0400
+
 gnome-control-center (1:48.Policorp-6) stable; urgency=medium
 
   * Add fix para resolucao 1600 1200

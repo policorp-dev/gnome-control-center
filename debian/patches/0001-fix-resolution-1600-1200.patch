@@ -2,16 +2,16 @@ Index: gnome-control-center/panels/display/cc-display-settings.c
 ===================================================================
 --- gnome-control-center.orig/panels/display/cc-display-settings.c
 +++ gnome-control-center/panels/display/cc-display-settings.c
-@@ -27,6 +27,7 @@
- #include "cc-display-config.h"
+@@ -29,6 +29,7 @@
+ #include "cc-display-panel.h"
  
  #define MAX_SCALE_BUTTONS 5
 +#define BOARD_NAME_PATH "/sys/class/dmi/id/board_name"
  
  struct _CcDisplaySettings
  {
-@@ -367,6 +368,27 @@ sort_modes_by_refresh_rate_desc (CcDispl
-   return delta;
+@@ -415,6 +416,27 @@ update_luminance_scale_sensitivity (CcDi
+                             color_mode == CC_DISPLAY_COLOR_MODE_BT2100);
  }
  
 +gboolean is_board_name_vjfe69b(void) {
@@ -38,10 +38,11 @@ Index: gnome-control-center/panels/display/cc-display-settings.c
  static gboolean
  cc_display_settings_rebuild_ui (CcDisplaySettings *self)
  {
-@@ -499,6 +521,12 @@ cc_display_settings_rebuild_ui (CcDispla
+@@ -549,6 +571,13 @@ cc_display_settings_rebuild_ui (CcDispla
            CcDisplayModeRefreshRateMode refresh_rate_mode;
  
            cc_display_mode_get_resolution (mode, &w, &h);
++
 +	  if (is_board_name_vjfe69b() && w == 1600 && h == 1200)
 +	  {
 +		  g_debug("The board name is VJFE69B.");
@@ -51,15 +52,16 @@ Index: gnome-control-center/panels/display/cc-display-settings.c
            if (w != width || h != height)
              continue;
  
-@@ -570,6 +598,11 @@ cc_display_settings_rebuild_ui (CcDispla
-       CcDisplayMode *mode = CC_DISPLAY_MODE (item->data);
+@@ -621,6 +650,12 @@ cc_display_settings_rebuild_ui (CcDispla
  
        cc_display_mode_get_resolution (mode, &w, &h);
-+	  if (is_board_name_vjfe69b() && w == 1600 && h == 1200)
-+	  {
-+		  g_debug("The board name is VJFE69B in rebuild.");
-+		  continue;
-+	  }
  
++      if (is_board_name_vjfe69b() && w == 1600 && h == 1200)
++      {
++	      g_debug("The board name is VJFE69B.");
++	      continue;
++      }
++
        /* Find the appropriate insertion point. */
        for (ins = 0; ins < g_list_model_get_n_items (G_LIST_MODEL (self->resolution_list)); ins++)
+         {

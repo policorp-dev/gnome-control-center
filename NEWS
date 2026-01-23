@@ -1,3 +1,141 @@
+============
+Version 48.3
+============
+
+- Various translation updates
+- Various accessibility fixes
+
+About
+- Properly close System Details dialog supressing dispose warning
+
+Common
+- Fix use-after-free in CcPermissionInfobar
+
+Colors
+- Remote extra line below the device name
+
+Global Shortcuts
+- Discard request from invalid app ID
+
+Wacom
+- Plug stylus motion backlog array leak
+
+============
+Version 48.2
+============
+
+- Various translation updates
+- Wrap settings panel names in small window sizes
+- Call g_type_ensure for a custom class
+- Add rounded borders to illustrations
+
+About
+- Fix multiple GPU name display with NVIDIA GPU on Desktop PC
+
+Apps
+- Set bold style to the app name
+- Hide preference group if no permissions are shown
+
+Notifications
+- Fix crash when modifying app settings multiple times
+
+Power
+- Change power saver icon to leaf (matching GNOME Shell)
+
+System
+- Improve password generation logic
+- Use EFF's Wordlists for Random Passphrases for password generator
+
+Users
+- Don't crash when failing to crop avatar images
+
+Wacom
+- Get motion history from tablets in test drawing area
+
+============
+Version 48.1
+============
+
+- Various translation updates
+
+Keyboard
+- Fix duplicated "Search" entries in the Custom Shortcuts
+
+Network
+- Fix bad memory access in wsec_size_group_clear()
+
+Power
+- Set suspend notice message visible by default
+
+Printers
+- Run printer details response callback when closing dialog
+
+Wellbeing
+- Don't make screen time row activatable
+- Fix NAN handling for chart labels
+- Fix chart height calculation for partially filled week
+
+============
+Version 48.0
+============
+
+- Various translation updates
+- Various CI fixes
+
+Display
+- Improve accessibility of HDR Brightness row
+- Fix setting luminance scale adjustment on rebuild
+
+Power
+- Add power consumption notice when disabling suspend (EU regulation)
+
+===============
+Version 48.rc.1
+===============
+
+- Various translation updates
+
+- Include subprojects/libgxdp in the release tarball
+- Pin the revision of libgxdp wrap file
+
+Keyboard
+- Fix regression when setting an already existing shortcut
+
+Wellbeing
+- Fix type in a gtk_widget_dispose_template() call
+
+=============
+Version 48.rc
+=============
+
+- Various translation updates
+
+Applications
+- Add Global Shortcuts Provider frontend dialog
+
+Displays
+- Add HDR luminance settings UI
+
+Power
+- Add a translator comment about "Battery Charging" string
+- Use new UPower power-profiles-daemon DBus API
+
+Sound
+- Fix styling of sound test button
+
+Users
+- Synchronize fingerprint enrollment feedback strings with fprintd
+
+Wellbeing
+- Fix translatability of ‘average $weekday’ strings
+- Support locales where the week starts on a Saturday
+- Add missing includes for _NL_TIME_FIRST_WEEKDAY code path
+- Block settings change notifications while updating them
+- Fix delayed-apply of movement break settings
+
+Wifi
+- Disable activation for rows in Saved Wi-Fi Networks dialog
+
 ===============
 Version 48.beta
 ===============
