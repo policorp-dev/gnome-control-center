@@ -1,3 +1,33 @@
+gnome-control-center (1:48.Policorp.4-1) stable; urgency=medium
+
+  * Add versão 1:48.4-1~deb13u1 para Policorp
+  * Fix-Wi-Fi-toggle-not-disabling-WirelessEnabled.patch
+
+ -- Lucas Salles <lucas.salles@policorp.com.br>  Tue, 11 Aug 2026 09:27:10 -0400
+
+gnome-control-center (1:48.4-1~deb13u1) trixie; urgency=medium
+
+  * Team upload
+  * d/control, d/gbp.conf: Set packaging branch for trixie stable updates
+
+ -- Simon McVittie <smcv@debian.org>  Mon, 18 Aug 2025 15:36:10 +0100
+
+gnome-control-center (1:48.4-1) unstable; urgency=medium
+
+  * Team upload
+  * d/control, d/gbp.conf, d/watch: Limit to 48.x versions.
+    We'll stick to 48.x in testing/unstable for now, to get better
+    testing for 48.x updates in trixie later.
+  * New upstream stable release
+    - In the Power panel, move the General section to the top, avoiding a UI
+      reflow when the notice recommending automatic suspend is shown
+      or hidden (gnome-control-center#3373 upstream)
+    - Disable Pango markup when displaying errors from gnome-online-accounts,
+      fixing display of some error messages that contain URLs
+    - Translation updates
+
+ -- Simon McVittie <smcv@debian.org>  Fri, 08 Aug 2025 10:18:47 +0100
+
 gnome-control-center (1:48.Policorp.3-3) stable; urgency=medium
 
   * Add versão 48.3-3 para Policorp

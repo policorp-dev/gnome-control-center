@@ -2,6 +2,10 @@ Source: gnome-control-center
 Section: gnome
 Priority: optional
 Maintainer: Lucas Salles <lucas.salles@policorp.com.br>
+Uploaders: Amin Bandali <bandali@ubuntu.com>,
+           Jeremy Bícha <jbicha@ubuntu.com>,
+           Laurent Bigonville <bigon@debian.org>,
+           Marco Trevisan (Treviño) <marco@ubuntu.com>
 Build-Depends: debhelper-compat (= 13),
                desktop-file-utils,
                dh-sequence-gnome (>= 0.22.2),

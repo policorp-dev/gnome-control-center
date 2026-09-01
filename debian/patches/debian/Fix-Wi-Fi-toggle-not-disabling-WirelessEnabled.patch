@@ -1,0 +1,36 @@
+Index: gnome-control-center/panels/network/net-device-wifi.c
+===================================================================
+--- gnome-control-center.orig/panels/network/net-device-wifi.c
++++ gnome-control-center/panels/network/net-device-wifi.c
+@@ -384,17 +384,21 @@ device_off_switch_changed_cb (NetDeviceW
+                 return;
+ 
+         active = adw_switch_row_get_active (self->device_enable_row);
+-        if (active) {
+-                nm_client_dbus_set_property (self->client,
+-                                             NM_DBUS_PATH,
+-                                             NM_DBUS_INTERFACE,
+-                                             "WirelessEnabled",
+-                                             g_variant_new_boolean (active),
+-                                             -1,
+-                                             NULL, NULL, NULL);
+ 
+-        } else {
+-                nm_device_disconnect_async (self->device, self->cancellable, NULL, NULL);
++        /* Tanto para ligar quanto para desligar, 
++	 * altera diretamente o WirelessEnabled do NetworkManager, 
++	 * mantendo o estado do Wi-Fi sincronizado com o switch.
++         */
++
++        nm_client_dbus_set_property (self->client,
++                                     NM_DBUS_PATH,
++                                     NM_DBUS_INTERFACE,
++                                     "WirelessEnabled",
++                                     g_variant_new_boolean (active),
++                                     -1,
++                                     NULL, NULL, NULL);
++
++        if (!active) {
+                 disable_scan_timeout (self);
+         }
+ 
