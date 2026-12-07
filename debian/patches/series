@@ -4,3 +4,4 @@ debian/meson:relax-malcontent-version.patch
 debian/Revert-wellbeing-Synchronize-settings-with-malcontent.patch
 debian/keyboard-Set-debian-keyboard-config.patch
 POLICORP-remove-donate.patch
+POLICORP-remove-privacy-desktop.patch
