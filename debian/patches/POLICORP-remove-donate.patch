@@ -1,0 +1,12 @@
+Index: gnome-control-center/panels/system/about/cc-about-page.blp
+===================================================================
+--- gnome-control-center.orig/panels/system/about/cc-about-page.blp
++++ gnome-control-center/panels/system/about/cc-about-page.blp
+@@ -27,6 +27,7 @@ template $CcAboutPage: Adw.NavigationPag
+ 
+         Adw.PreferencesGroup {
+           Adw.ActionRow {
++	    visible: false;
+             title: _("Support GNOME");
+             subtitle: _("GNOME needs your help. Please donate today.");
+ 
