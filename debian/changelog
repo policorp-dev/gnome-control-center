@@ -1,16 +1,211 @@
-gnome-control-center (1:48.Policorp.4-1) stable; urgency=medium
+gnome-control-center (1:51.1-2) unstable; urgency=medium
 
-  * Add versão 1:48.4-1~deb13u1 para Policorp
-  * Fix-Wi-Fi-toggle-not-disabling-WirelessEnabled.patch
+  * Remove patch avoiding newer accountsservice
+  * Update minimum accountsservice
 
- -- Lucas Salles <lucas.salles@policorp.com.br>  Tue, 11 Aug 2026 09:27:10 -0400
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Thu, 05 Nov 2026 14:21:22 +0100
 
-gnome-control-center (1:48.4-1~deb13u1) trixie; urgency=medium
+gnome-control-center (1:51.1-1) unstable; urgency=medium
+
+  * New upstream release
+  * Run wrap-and-sort -ast
+  * Remove patch avoiding gtk4 4.24
+  * Update minimum gtk4
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Mon, 19 Oct 2026 11:38:41 +0200
+
+gnome-control-center (1:51.0-1) unstable; urgency=medium
+
+  * New upstream release
+  * Update minimum gtk4
+  * Remove "50 release notes" patch
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Fri, 11 Sep 2026 20:14:48 +0200
+
+gnome-control-center (1:51~rc.1-1) unstable; urgency=medium
+
+  [ Jeremy Bícha ]
+  * New upstream release
+
+  [ Marco Trevisan (Treviño) ]
+  * Update minimum gsettings-desktop-schemas
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Tue, 01 Sep 2026 07:21:56 +0200
+
+gnome-control-center (1:51~beta-1) unstable; urgency=medium
+
+  [ Jeremy Bícha ]
+  * New upstream release
+  * Add patch to point to the 50 release notes instead of 51
+  * Add 2 patches to revert changes that require newer gtk4 & accountsservice
+  * Remove remote desktop patch applied in new release
+  * Remove obsolete Build-Depends: libhandy-1-dev
+  * Update minimum gnome-desktop and gsettings-desktop-schemas
+
+  [ Alessandro Astone ]
+  * Add Build-Depends: libgnome-qr-gtk-4-dev
+  * Rebase patches
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Sun, 09 Aug 2026 14:46:19 +0200
+
+gnome-control-center (1:50.3-1) unstable; urgency=medium
+
+  * New upstream release
+  * Update debhelper compat to 14
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Wed, 24 Jun 2026 08:15:42 -0400
+
+gnome-control-center (1:50.1-1) unstable; urgency=medium
+
+  [ Jeremy Bícha ]
+  * New upstream release
+  * Remove 2 patches applied in new release
+  * Update Standards Version to 4.7.4
+
+  [ Alessandro Astone ]
+  * d/p/debian, d/control: Set keyboard configuration the debian way.
+    Debian policy prohibits localed from setting the keyboard config.
+    Instead, we shall use the keyboard-configuration package.
+    Add a dependency on pkexec which we use to elevate privileges to run the
+    keyboard configuration. (LP: #2101934)
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Fri, 17 Apr 2026 22:01:49 -0400
+
+gnome-control-center (1:50.0-1) unstable; urgency=medium
 
   * Team upload
-  * d/control, d/gbp.conf: Set packaging branch for trixie stable updates
 
- -- Simon McVittie <smcv@debian.org>  Mon, 18 Aug 2025 15:36:10 +0100
+  [ Simon McVittie ]
+  * New upstream release
+  * Integrate a subset of the changes made by Ubuntu:
+    - d/p/location-page-Do-not-leak-app-info-and-time.patch,
+      d/p/camera-page-Do-not-leak-AppInfo.patch:
+      Add memory leak fixes, from Ubuntu via upstream gnome-50 branch.
+      Thanks to Marco Trevisan
+    - d/p/remote-desktop-Correctly-handle-nullable-error-from-secre.patch:
+      Add a crash fix, from Ubuntu via upstream main branch.
+      Thanks to Mitchell Augustin (LP: #2000063)
+    - d/rules: Use SVG Ubuntu logo when compiled for Ubuntu.
+      Thanks to Alessandro Astone
+  * d/watch: Update to v5 format
+
+  [ Nathan Pratta Teodosio ]
+  * d/control: Build-Depend on blueprint-compiler >= 0.19.0
+
+ -- Simon McVittie <smcv@debian.org>  Sat, 28 Mar 2026 17:48:21 +0000
+
+gnome-control-center (1:50~beta-1) unstable; urgency=medium
+
+  [ Jeremy Bícha ]
+  * New upstream release
+  * Bump minimum gtk4
+
+  [ Nathan Pratta Teodosio ]
+  * Remove kbd-lv3.patch, applied upstream.
+  * d/control: Depend on blueprint-compiler >= 0.19.0.
+  * Add patch to lower required malcontent version
+
+  [ Marco Trevisan (Treviño) ]
+  * debian/control: Bump build dependencies as per 50 update
+  * Add additional patch to lower required malcontent version
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Mon, 16 Feb 2026 18:02:30 -0500
+
+gnome-control-center (1:49.4-1) unstable; urgency=medium
+
+  * New upstream release
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Tue, 27 Jan 2026 17:15:47 -0500
+
+gnome-control-center (1:49.3-1) unstable; urgency=medium
+
+  [ Jeremy Bícha ]
+  * New upstream release
+  * Enable malcontent on all Linux architectures
+  * Bump Standards Version to 4.7.3
+
+  [ Alessandro Astone ]
+  * Enable malcontent for Ubuntu as well
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Mon, 05 Jan 2026 09:56:54 -0500
+
+gnome-control-center (1:49.2.2-1) unstable; urgency=medium
+
+  * New upstream release (Closes: #1121346)
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Fri, 28 Nov 2025 06:45:48 -0500
+
+gnome-control-center (1:49.2.1-1) unstable; urgency=medium
+
+  * New upstream release
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Wed, 26 Nov 2025 11:13:50 -0500
+
+gnome-control-center (1:49.2-1) unstable; urgency=medium
+
+  * New upstream release
+  * Add Depends: upower (Closes: #1081577)
+  * Remove obsolete Rules-Requires-Root: no field
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Mon, 24 Nov 2025 08:33:53 -0500
+
+gnome-control-center (1:49.1-2) unstable; urgency=medium
+
+  * Remove patch avoiding GNOME Shell 49
+  * Bump Breaks: gnome-shell to << 49
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Fri, 31 Oct 2025 09:28:43 -0400
+
+gnome-control-center (1:49.1-1) unstable; urgency=medium
+
+  [ Jeremy Bícha ]
+  * New upstream release
+
+  [ Marco Trevisan (Treviño) ]
+  * Opt into Salsa CI
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Wed, 15 Oct 2025 07:58:03 -0400
+
+gnome-control-center (1:49.0-1) unstable; urgency=medium
+
+  [ Jeremy Bícha ]
+  * New upstream release
+  * Add patch to revert a screen brightness change that needs GNOME Shell 49
+  * Release to unstable
+
+  [ Marco Trevisan (Treviño) ]
+  * debian/control: Drop dependency on libgtk-4-media-gstreamer
+  * debian/control: Drop gnome-rr-4 dependency
+  * debian/control: Drop suggest on x11-xserver-utils
+
+  [ Simon McVittie ]
+  * Merge packaging changes from unstable (no functional change)
+  * Build-depend on gobject-introspection instead of
+    libgirepository1.0-dev
+  * Standards-Version: 4.7.2 (no changes required)
+
+ -- Jeremy Bícha <jbicha@ubuntu.com>  Tue, 16 Sep 2025 00:07:41 -0400
+
+gnome-control-center (1:49~beta-1) experimental; urgency=medium
+
+  [ Nathan Pratta Teodosio ]
+  * New upstream release (49~alpha).
+  * d/p/d/Expose-touchpad-settings: Dropped.
+  * d/control:
+    + Add blueprint-compiler as a dependency.
+    + Update version requirements for meson and libnm-dev.
+    + Drop X11 packages from Build-Depends. We no longer build with X11 support.
+
+  [ Marco Trevisan (Treviño) ]
+  * New upstream release (49~beta)
+  * debian/control: Bump build-dependency on libadwaita-1 1.8~alpha
+  * debian/control: Remove other unused (for long time) X11 dependencies
+  * debian/control: Mark python3-dbusmock as a test dependency
+  * debian/control: Remove unused xvfb test dependency
+  * debian/debian/gnome-control-center.lintian-overrides: Remove mismatched
+    override
+
+ -- Marco Trevisan (Treviño) <marco@ubuntu.com>  Wed, 06 Aug 2025 00:47:33 +0200
 
 gnome-control-center (1:48.4-1) unstable; urgency=medium
 
@@ -27,14 +222,6 @@ gnome-control-center (1:48.4-1) unstable; urgency=medium
     - Translation updates
 
  -- Simon McVittie <smcv@debian.org>  Fri, 08 Aug 2025 10:18:47 +0100
-
-gnome-control-center (1:48.Policorp.3-3) stable; urgency=medium
-
-  * Add versão 48.3-3 para Policorp
-    - 0001-fix-resolution-1600-1200.patch
-    - POLICORP-remove-privacy-desktop.patch
-
- -- Lucas Salles <lucas.salles@policorp.com.br>  Thu, 22 Jan 2026 08:48:33 -0400
 
 gnome-control-center (1:48.3-3) unstable; urgency=medium
 
@@ -137,30 +324,6 @@ gnome-control-center (1:48~rc.1-1) unstable; urgency=medium
   * Bump minimum gnome-settings-daemon
 
  -- Jeremy Bícha <jbicha@ubuntu.com>  Thu, 13 Mar 2025 10:00:55 -0400
-
-gnome-control-center (1:48.Policorp-6) stable; urgency=medium
-
-  * Add fix para resolucao 1600 1200
-
- -- Edson Juliano Drosdeck <edson@policorp.com.br>  Wed, 27 Aug 2025 15:35:03 -0400
-
-gnome-control-center (1:48.Policorp-5) stable; urgency=medium
-
-  * Removed privacy panel
-
- -- Edson Juliano Drosdeck <edson@policorp.com.br>  Tue, 26 Aug 2025 11:22:59 +0000
-
-gnome-control-center (1:48.Policorp-4) stable; urgency=medium
-
-  * Add pt-br translation and patch fix-resolution-1600-1200.patch
-
- -- Edson Juliano Drosdeck <edson@policorp.com.br>  Tue, 18 Mar 2025 12:28:14 -0400
-
-gnome-control-center (1:48.Policorp-3) stable; urgency=medium
-
-  * Updated in Policorp
-
- -- Edson Juliano Drosdeck <edson@policorp.com.br>  Tue, 18 Mar 2025 12:28:17 +0000
 
 gnome-control-center (1:48~beta-2) unstable; urgency=medium
 
@@ -3477,7 +3640,7 @@ control-center (1:2.6.0.2-1) experimental; urgency=low
     + Updated dependencies to libnautilus2 2.6.0.
     + Added a conflict on acme, since it's now a part of control-center
     + Changed the build dependency on libxrender-dev to libxcursor-dev
-    (Closes #240483)
+    (Closes: #240483)
 
  -- Arnaud Patard <arnaud.patard@rtp-net.org>  Thu,  1 Apr 2004 00:09:52 +0200
 

@@ -56,11 +56,34 @@ keyboard_shortcuts_dep = declare_dependency(
   link_with: libkeyboard_shortcuts,
 )
 
+ui_sources = files(
+  'cc-input-chooser.blp',
+  'cc-input-list-box.blp',
+  'cc-input-row.blp',
+  'cc-keyboard-panel.blp',
+  'cc-keyboard-shortcut-page.blp',
+  'cc-keyboard-shortcut-editor.blp',
+  'cc-keyboard-shortcut-group.blp',
+  'cc-keyboard-shortcut-row.blp',
+  'cc-xkb-modifier-page.blp',
+)
+
+ui_compiled = []
+foreach ui_source : ui_sources
+  ui_compiled += fs.name(fs.replace_suffix(ui_source, '.ui'))
+endforeach
+
+blueprints = custom_target(
+  input: ui_sources,
+  output: ui_compiled,
+  command: [blueprint_compiler, 'batch-compile', '@OUTDIR@', '@CURRENT_SOURCE_DIR@', '@INPUT@']
+)
+
 sources = files(
   'cc-xkb-modifier-page.c',
   'cc-keyboard-shortcut-row.c',
   'cc-keyboard-shortcut-group.c',
-  'cc-keyboard-shortcut-dialog.c',
+  'cc-keyboard-shortcut-page.c',
   'cc-keyboard-panel.c',
   'cc-keyboard-item.c',
   'cc-keyboard-manager.c',
@@ -74,17 +97,21 @@ sources = files(
   'cc-input-source-xkb.c',
 )
 
-sources += gnome.compile_resources(
+resources_ch = gnome.compile_resources(
   'cc-' + cappletname + '-resources',
   cappletname + '.gresource.xml',
   c_name: 'cc_' + cappletname,
-  export: true
+  export: true,
+  dependencies: blueprints,
 )
 
+sources += resources_ch
+
 deps = common_deps + [
+  accounts_dep,
   keyboard_shortcuts_dep,
   gnome_desktop_dep,
-  x11_dep
+  polkit_gobject_dep,
 ]
 
 if enable_ibus
@@ -110,6 +137,7 @@ panels_libs += keyboard_panel_lib
 
 keyboard_panel_dep = declare_dependency(
   include_directories: [top_inc, keyboard_inc],
+  sources: [resources_ch[1]],
   link_with: keyboard_panel_lib,
 )
 

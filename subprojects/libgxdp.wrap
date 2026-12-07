@@ -1,4 +1,4 @@
 [wrap-git]
 url = https://gitlab.gnome.org/GNOME/libgxdp.git
-revision = e68375c7aced97705953b8e3b30af9f17991153b
+revision = df896e3412b749947bc6f62a91a1aac8e6b6d19b
 depth = 1

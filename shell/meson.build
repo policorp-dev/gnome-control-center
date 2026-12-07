@@ -35,6 +35,23 @@ i18n.merge_file(
 
 cflags = ['-DGNOMELOCALEDIR="@0@"'.format(control_center_localedir)]
 
+ui_sources = files(
+  'cc-panel-list.blp',
+  'cc-panel.blp',
+  'cc-window.blp',
+  'shortcuts-dialog.blp',
+)
+
+ui_compiled = []
+foreach ui_source : ui_sources
+  ui_compiled += fs.name(fs.replace_suffix(ui_source, '.ui'))
+endforeach
+
+blueprints = custom_target(
+  input: ui_sources,
+  output: ui_compiled,
+  command: [blueprint_compiler, 'batch-compile', '@OUTDIR@', '@CURRENT_SOURCE_DIR@', '@INPUT@']
+)
 
 # Common sources between gnome-control-center and
 # libtestshell.
@@ -44,7 +61,6 @@ common_sources = files(
   'cc-object-storage.c',
   'cc-panel-loader.c',
   'cc-panel.c',
-  'cc-shell.c',
   'cc-panel-list.c',
   'cc-window.c',
 )
@@ -67,7 +83,7 @@ generated_sources += gnome.compile_resources(
   'resources',
   gresource_file,
   export : true,
-  dependencies: [gresource_file, appdata_file]
+  dependencies: [gresource_file, metainfo_file, blueprints]
 )
 
 common_sources += generated_sources
@@ -101,7 +117,6 @@ shell_deps = common_deps + [
   libdevice_dep,
   liblanguage_dep,
   libwidgets_dep,
-  x11_dep,
   libshell_dep,
 ]
 

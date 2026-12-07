@@ -1,8 +1,8 @@
 project(
   'gnome-control-center', 'c',
-        version : '48.4',
+        version : '51.1',
         license : 'GPL2+',
-  meson_version : '>= 0.58.0'
+  meson_version : '>= 0.60.0'
 )
 
 control_center_prefix = get_option('prefix')
@@ -29,14 +29,11 @@ config_h = configuration_data()
 
 py = import('python')
 python = py.find_installation('python3')
+blueprint_compiler = find_program('blueprint-compiler', version: '>= 0.19')
 
 config_h.set_quoted('TEST_NM_PYTHON', python.full_path())
 
 application_id = 'org.gnome.Settings'
-
-if get_option('profile') == 'development'
-    application_id += '.' + 'Devel'
-endif
 
 version_split = meson.project_version().split('.')
 
@@ -48,7 +45,6 @@ set_defines = [
   ['PACKAGE_VERSION', meson.project_version()],
   ['VERSION', meson.project_version()],
   ['MAJOR_VERSION', version_split[0]],
-  ['PROFILE', get_option('profile')],
   # i18n
   ['GETTEXT_PACKAGE', control_center_gettext]
 ]
@@ -112,6 +108,11 @@ if get_option('buildtype').contains('debug')
   common_flags += cc.get_supported_arguments(test_cflags)
 endif
 
+# Warnings which are not useful for our coding style, regardless of the build type
+common_flags += cc.get_supported_arguments([
+    '-Wno-unused-parameter',
+])
+
 add_project_arguments(common_flags, language: 'c')
 
 # Check that we meet the dependencies
@@ -122,17 +123,33 @@ libgvc = subproject(
     'alsa=false',
     'package_name=' + control_center_gettext,
     'package_version=' + meson.project_version(),
+    'werror=false',
   ]
 )
 libgvc_dep = libgvc.get_variable('libgvc_dep')
 
-libadwaita_version = '>= 1.7.alpha'
+libadwaita_version = '>= 1.8.alpha'
+gtk_version = '>= 4.23.0'
 goa_req_version = '>= 3.51.0'
 pulse_req_version = '>= 2.0'
+malcontent_version = '>= 0.14.alpha'
 
 gtk_dep = dependency(
   'gtk4',
-  version: '>= 4.15.2',
+  version: gtk_version,
+  fallback: 'gtk',
+  default_options: [
+    'introspection=disabled',
+    'build-demos=false',
+    'build-testsuite=false',
+    'build-tests=false',
+    'build-examples=false',
+  ]
+)
+
+gtk_wayland_dep = dependency(
+  'gtk4-wayland',
+  version: gtk_version,
   fallback: 'gtk',
   default_options: [
     'introspection=disabled',
@@ -160,6 +177,7 @@ if libadwaita_is_subproject
       'introspection=disabled',
       'tests=false',
       'vapi=false',
+      'werror=false',
     ],
   )
 endif
@@ -174,32 +192,53 @@ tecla_dep = dependency(
 tecla_is_subproject = not tecla_dep.found()
 if tecla_is_subproject
   tecla = subproject(
-    'tecla'
+    'tecla',
+    default_options: [
+      'werror=false',
+    ],
   )
 endif
 
 subproject('libgxdp',
-  default_options: 'tests=false',
+  default_options: [
+    'tests=false',
+    'werror=false',
+  ],
 )
 
-accounts_dep = dependency('accountsservice', version: '>= 23.11.69')
+gmobile_dep = dependency(
+  'gmobile',
+  version: '>= 0.6.0',
+  default_options: [
+    'examples=false',
+    'introspection=false',
+    'gtk_doc=false',
+    'tests=false',
+    'vapi=false',
+    'hwdb=false',
+  ],
+  required: false,
+)
+config_h.set('HAVE_GMOBILE', gmobile_dep.found(),
+             description: 'Define to 1 if gmobile is available')
+
+accounts_dep = dependency('accountsservice', version: '>= 26.27.3')
+
 colord_dep = dependency('colord', version: '>= 0.1.34')
 gdk_pixbuf_dep = dependency('gdk-pixbuf-2.0', version: '>= 2.23.0')
 gio_dep = dependency('gio-2.0')
 glib_dep = dependency('glib-2.0', version: '>= 2.76.6')
-gnome_desktop_dep = dependency('gnome-desktop-4')
+gnome_desktop_dep = dependency('gnome-desktop-4', version: '>= 51.alpha')
 gnome_bg_dep = dependency('gnome-bg-4')
-gnome_rr_dep = dependency('gnome-rr-4')
+gnome_qr_gtk_dep = dependency('gnome-qr-gtk-4')
 gnome_settings_dep = dependency('gnome-settings-daemon', version: '>= 48.rc', fallback: 'gsd')
 goa_dep = dependency('goa-1.0', version: goa_req_version, fallback: 'goa')
-gsettings_desktop_dep = dependency('gsettings-desktop-schemas', version: '>= 48.alpha')  # actually requires commit 9d55553, just after alpha
+gsettings_desktop_dep = dependency('gsettings-desktop-schemas', version: '>= 51.beta')
 libxml_dep = dependency('libxml-2.0')
 pulse_dep = dependency('libpulse', version: pulse_req_version)
 pulse_mainloop_dep = dependency('libpulse-mainloop-glib', version: pulse_req_version)
 upower_glib_dep = dependency('upower-glib', version: '>= 1.90.6')
 gudev_dep = dependency('gudev-1.0', version: '>= 232')
-x11_dep = dependency('x11', version: '>= 1.8')
-xi_dep = dependency('xi', version: '>= 1.2')
 epoxy_dep = dependency('epoxy')
 gcr_dep = dependency('gcr-4', version: '>= 4.1.0')
 pwquality_dep = dependency('pwquality', version: '>= 1.2.2')
@@ -255,6 +294,7 @@ config_h.set10('HAVE_CUPS_HTTPCONNECT2',
                cc.has_function('httpConnect2', dependencies: cups_dep),
                description: 'Define if httpConnect2() is available in CUPS')
 
+
 # IBus support
 enable_ibus = get_option('ibus')
 if enable_ibus
@@ -279,9 +319,17 @@ config_h.set('HAVE_SNAP', enable_snap,
 # malcontent support
 enable_malcontent = get_option('malcontent')
 if enable_malcontent
-  malcontent_dep = dependency('malcontent-0', version: '>= 0.7.0')
-  config_h.set('HAVE_MALCONTENT_0_10', malcontent_dep.version().version_compare('>= 0.10.0'),
-               description: 'Define to 1 if malcontent ≥ 0.10.0')
+  malcontent_dep = dependency(
+    'malcontent-0',
+    version: malcontent_version,
+    fallback: [
+      'malcontent',
+      'libmalcontent_dep'
+    ],
+    default_options: [
+      'libgsystemservice:gtk_doc=false',
+    ],
+  )
 endif
 config_h.set('HAVE_MALCONTENT', enable_malcontent,
              description: 'Define to 1 if malcontent support is enabled')
@@ -294,13 +342,19 @@ config_h.set('HAVE_LOCATION_SERVICES', location_services.enabled(),
 # Snap support and wellbeing panel
 json_glib_dep = dependency('json-glib-1.0')
 
+# SSHD socket activation support
+ssh_socket_activation = get_option('ssh_socket_activation')
+config_h.set('HAVE_SSH_SOCKET_ACTIVATION', ssh_socket_activation,
+             description: 'Whether SSH socket activation is enabled')
+
 if host_is_linux
   # ModemManager
   mm_dep =  dependency('mm-glib', version: '>= 0.7')
   # NetworkManager
   network_manager_deps = [
-    dependency('libnm', version: '>= 1.24.0'),
+    dependency('libnm', version: '>= 1.52.0'),
     dependency('libnma-gtk4', version: '>= 1.10.2'),
+    gnome_qr_gtk_dep,
     mm_dep,
   ]
 endif
@@ -337,6 +391,7 @@ config_h.set('HAVE_WACOM', host_is_linux_not_s390,
 config_h.set('BUILD_THUNDERBOLT', host_is_linux_not_s390,
              description: 'Define to 1 to build the Thunderbolt panel')
 
+fs = import('fs')
 gnome = import('gnome')
 i18n = import('i18n')
 pkg = import('pkgconfig')
